@@ -9,13 +9,16 @@
 #include <nRF24L01.h>
 #include <Wire.h>
 #include <LoRa.h>
-#include <MFRC522.h>
 #include <Esp.h>
 #include <TJpg_Decoder.h>
 #include <esp_task_wdt.h>
 #include <time.h>
 #include <EEPROM.h>
 #include "esp32-hal-ledc.h"
+#include <lua.h>
+#include <lualib.h>
+#include <lauxlib.h>
+
 WebServer server(80);
 File uploadFile;
 String htmlContent = "";
@@ -485,7 +488,7 @@ String minuteStrings[]{"00", "01", "02", "03", "04", "05", "06", "07", "08", "09
 const uint16_t icons[][16] = {
     {0x0000, 0xFFF8, 0x9FFC, 0x9FFC, 0x9FFC, 0xDFE4, 0x7FCC, 0x3FCC, 0x1FCC, 0x1FCC, 0x1FE4, 0x1FFC, 0x1FFC, 0x1FFC, 0x0FF8, 0x0000}, // folder
     {0x0000, 0x0000, 0x7FFE, 0x77F2, 0x6FFA, 0x5FFE, 0x7FFE, 0x7FFE, 0x7FFE, 0x7FFE, 0x57FE, 0x2FFE, 0x17FE, 0x0FFE, 0x0000, 0x0000}  // file
-}; 
+};
 const String symb[5][10] {{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}, {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"}, {"a", "s", "d", "f", "g", "h", "j", "k", "l", "^"}, {"z", "x", "c", "v", "b", "n", "m", ";", ":", "<-"}, {"#!", ",", "-", ".", "SP", "_", "+", "*", "/", "←"}};
 const String shiftSymb[5][10] {{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}, {"Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"}, {"A", "S", "D", "F", "G", "H", "J", "K", "L", "^"}, {"Z", "X", "C", "V", "B", "N", "M", ";", ":", "<-"}, {"#!", ",", "-", ".", "SP", "_", "+", "*", "/", "←"}};
 const String spec_symb[5][10] {{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}, {"/", "<", ">", "'", "{", "}", "[", "]", "=", "0"}, {"&", "#", "$", "%", "_", "-", "+", "(", ")", "|"}, {"@", "*", "^", "№", ":", ";", "!", "?", "~", "`"}, {"ABC", "", "", "", "SP", "SP", "", "", "", "←"}};
@@ -599,13 +602,11 @@ uint32_t textdelay = 0;
 //карта настроек по адресам: DEUI 0 (1 байт), wifimode 1 (1 байт)...
 // Сохранение raw данных в файл
 String getIRFilename() {
-    String filename = "/ir/IR_";
+    String filename = "/IR_";
     filename += String(now.year()) + "-";
     filename += String(now.month()) + "-";
     filename += String(now.day()) + "_";
-    filename += String(now.hour()) + "-";
-    filename += String(now.minute()) + "-";
-    filename += String(now.second());
+    filename += String(now.hour());
     filename += ".ir";
     return filename;
 }
@@ -614,17 +615,17 @@ uint64_t lastMicros = 0;
 void RecordIR() {
   repairColor = TFT_DARKCYAN;
   tft.fillScreen(TFT_DARKCYAN);
-  bool prepare = 0;
+  bool prepare = 1;
   int TimeOfRecord = 5; //seconds
-  while (!prepare) {
+  while (prepare) {
     lengthOfString[1] = String(TimeOfRecord).length() + 4;
     lengthOfString[2] = 5;
     yield();
     opros();
     if (listnow < 1) listnow = 1;
     if (listnow > 3) listnow = 3;
-    if (listnow == 3) exitflag = 1;
-    else exitflag = 0;
+    if (listnow == 3) {exitflag = 1;}
+    else {exitflag = 0;}
     if (!flag1) {
       flag1 = !flag1;
       drawBoards();
@@ -645,10 +646,10 @@ void RecordIR() {
       lastpresstimer1 = millis();
       switch (listnow) {
           case 2:
-              prepare = 1;
+              prepare = 0;
               break;
           case 3:
-              exitFunc();
+              return;
               break;
     }
   }
@@ -667,7 +668,7 @@ void RecordIR() {
   }
 }
  }
- if (prepare) {
+ if (!prepare) {
   tft.fillScreen(TFT_DARKCYAN);
   drawBoards();
   File irFile = SD.open(getIRFilename(), FILE_WRITE);
@@ -695,7 +696,8 @@ void IRfunc() {
     if (listnow == 2) exitflag = 1;
     else exitflag = 0;
     if (flag13 == 0) {
-        tft.fillScreen(0x24BAC0);
+      repairColor = tft.color24to16(0x24BAC0);
+        tft.fillScreen(tft.color24to16(0x24BAC0));
         drawBoards();
         flag13 = 1;
     }
@@ -709,41 +711,42 @@ void IRfunc() {
         drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
         flag12 = 1;
     }
-    
-    // Обновление при смене выбранного пункта
+
     if (listBefore != listnow) {
         listBefore = listnow;
         flag12 = 0;
     }
-    
-    // Обработка нажатий
+
     if (millis() - lastpresstimer1 > 500) {
         if (pressnow == 3 && flagpress == 0) {
             flagpress = 1;
             lastpresstimer1 = millis();
-            
+
             switch (listnow) {
                 case 0:
                     RecordIR();
+                    flag12 = 0;
+                    flag13 = 0;
                     break;
-                    
+
                 case 1:  // Load
                     {
-                        String filePath = selectFileWithExtension(".ir", "Select IR signal");
+                        String filePath = selectFileWithExtension("", "Select IR signal");
                         if (filePath != "") {
                             //playIRSignal(filePath);
+                            flag13 = 0;
+                            flag12 = 0;
                         }
                     }
                     break;
-                    
-                case 2:  // Exit
+
+                case 2:
                     exitFunc();
                     break;
             }
         }
     }
-    
-    // Выход через отдельную кнопку Exit
+
     if (exitflag == 1 && pressnow == 3 && flagpress == 0) {
         exitFunc();
         flag12 = 0;
@@ -990,17 +993,17 @@ void ksenoDEUI() {
     tft.fillRoundRect(10, 3, TFT_HEIGHT - 20, 14, 5, TFT_LIGHTGREY);
   if (listnow == 0) {
     tft.fillRoundRect(15, 30, 60, 14, 5, TFT_GREEN);
-    tft.fillRoundRect(15, 50, 60, 14, 5, TFT_DARKGREY); 
+    tft.fillRoundRect(15, 50, 60, 14, 5, TFT_DARKGREY);
     tft.fillRoundRect(15, 70, 80, 14, 5, TFT_DARKGREY);
   }
   if (listnow == 1) {
     tft.fillRoundRect(15, 30, 60, 14, 5, TFT_DARKGREY);
-    tft.fillRoundRect(15, 50, 60, 14, 5, TFT_GREEN); 
+    tft.fillRoundRect(15, 50, 60, 14, 5, TFT_GREEN);
     tft.fillRoundRect(15, 70, 80, 14, 5, TFT_DARKGREY);
   }
   if (listnow == 2) {
     tft.fillRoundRect(15, 30, 60, 14, 5, TFT_DARKGREY);
-    tft.fillRoundRect(15, 50, 60, 14, 5, TFT_DARKGREY); 
+    tft.fillRoundRect(15, 50, 60, 14, 5, TFT_DARKGREY);
     tft.fillRoundRect(15, 70, 80, 14, 5, TFT_GREEN);
   }
   drawString(17, 32, "Functions", BLACK);
@@ -1259,7 +1262,7 @@ void bluetoothfunc()
 }
 void nrf24l01func()
 {
-  if(diag_flag3 == 0) { 
+  if(diag_flag3 == 0) {
   if (radio.begin(&nrf24l01_spi) == 0)
     {
       for (int i = 0; i < 5; i++)
@@ -1268,7 +1271,7 @@ void nrf24l01func()
         if (!radio.begin(&nrf24l01_spi) && i == 4)
         {
           Dialog_message("Error", "NRF24L01 not found", 0);
-          exitFunc();     
+          exitFunc();
         }
         else
         {
@@ -1584,7 +1587,7 @@ void Settings()
     drawString(13, 68, "changeUI", BLACK, BACKGROUND_COLOR);
     drawString(13, 79, "Diagnostics", BLACK, BACKGROUND_COLOR);
     drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
-    drawString(96, 90, strbatteryVoltage, BLACK, BACKGROUND_COLOR);
+    drawString(55, 57, strbatteryVoltage, BLACK, BACKGROUND_COLOR);
     drawString(13, 90, WiFi.localIP().toString(), BLACK, BACKGROUND_COLOR);
     flag11 = 1;
   }
@@ -1701,7 +1704,7 @@ if (flag20 == 0) {
   drawString(13, 79, "k = " + String(k, 4), BLACK, BACKGROUND_COLOR);
   drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
   flag20 = 1;
-} 
+}
   if (listBefore != listnow) {
     listBefore = listnow;
     flag20 = 0;
@@ -1854,7 +1857,7 @@ void processSetTD()
   static int newDay = 0;
   static int newMonth = 0;
   static int newYear = 0;
-  
+
   if (firstRunpsTD) {
     step = 0;
     Hlistnow = 0;
@@ -1863,7 +1866,7 @@ void processSetTD()
     flag20 = 0;
     flag27 = 0;
     firstRunpsTD = false;
-    
+
     // Инициализируем дату текущими значениями
     newDay = now.day();
     newMonth = now.month();
@@ -1881,7 +1884,7 @@ void processSetTD()
   // Поиск индексов
   indexHour = findStringIndex(hourStrings, 24, currentHour);
   indexMinute = findStringIndex(minuteStrings, 60, currentMinute);
-  
+
   if (indexHour == -1) indexHour = 0;
   if (indexMinute == -1) indexMinute = 0;
 
@@ -1901,43 +1904,43 @@ void processSetTD()
       drawBoards();
       tft.setTextFont(1);
       tft.setTextSize(2);
-      
+
       // Отображаем текущее время крупно
       drawString(50, 44, hourStrings[newHourIndex], (Hlistnow == 0) ? TFT_RED : BLACK);
       drawString(80, 44, ":", BLACK);
       drawString(95, 44, minuteStrings[newMinuteIndex], (Hlistnow == 1) ? TFT_RED : BLACK);
-      
+
       tft.setTextSize(1);
-      
+
       // Отображаем предыдущие значения (часы)
       int prevHour1 = (newHourIndex - 1 + 24) % 24;
       int prevHour2 = (newHourIndex - 2 + 24) % 24;
       drawString(55, 30, hourStrings[prevHour1], BLACK);
       drawString(55, 19, hourStrings[prevHour2], BLACK);
-      
+
       // Следующие значения (часы)
       int nextHour1 = (newHourIndex + 1) % 24;
       int nextHour2 = (newHourIndex + 2) % 24;
       drawString(55, 65, hourStrings[nextHour1], BLACK);
       drawString(55, 76, hourStrings[nextHour2], BLACK);
-      
+
       // Предыдущие значения (минуты)
       int prevMin1 = (newMinuteIndex - 1 + 60) % 60;
       int prevMin2 = (newMinuteIndex - 2 + 60) % 60;
       drawString(100, 30, minuteStrings[prevMin1], BLACK);
       drawString(100, 19, minuteStrings[prevMin2], BLACK);
-      
+
       // Следующие значения (минуты)
       int nextMin1 = (newMinuteIndex + 1) % 60;
       int nextMin2 = (newMinuteIndex + 2) % 60;
       drawString(100, 65, minuteStrings[nextMin1], BLACK);
       drawString(100, 76, minuteStrings[nextMin2], BLACK);
-      
+
       // Добавляем подсказку
       tft.setTextSize(1);
       drawString(13, 100, "Use <> to switch", TFT_WHITE, BACKGROUND_COLOR);
       drawString(13, 110, "Press to confirm", TFT_GREEN, BACKGROUND_COLOR);
-      
+
       flag17 = 1;
     }
 
@@ -1945,7 +1948,7 @@ void processSetTD()
     if (millis() - lastpresstimer1 > 300)
     {
       lastpresstimer1 = millis();
-      
+
       if (Hlistnow == 0) // Редактируем часы
       {
         if (pressnow == 1) { // Вверх
@@ -1976,7 +1979,7 @@ void processSetTD()
           flag17 = 0;
         }
       }
-      
+
       // Подтверждение выбора
       if (pressnow == 3 && flagpress == 0)
       {
@@ -1987,7 +1990,7 @@ void processSetTD()
       }
     }
   }
-  
+
   // ШАГ 1: редактирование даты
   else if (step == 1)
   {
@@ -1996,24 +1999,24 @@ void processSetTD()
       tft.fillScreen(TFT_ORANGE);
       drawBoards();
       tft.setTextSize(2);
-      
+
       // Подсвечиваем текущий редактируемый элемент
       uint16_t dayColor = (Hlistnow == 2) ? TFT_RED : BLACK;
       uint16_t monthColor = (Hlistnow == 3) ? TFT_RED : BLACK;
       uint16_t yearColor = (Hlistnow == 4) ? TFT_RED : BLACK;
-      
+
       // Форматируем с ведущими нулями
       String dayStr = (newDay < 10) ? "0" + String(newDay) : String(newDay);
       String monthStr = (newMonth < 10) ? "0" + String(newMonth) : String(newMonth);
-      
+
       drawString(30, 44, dayStr, dayColor);
       drawString(55, 44, "/", BLACK);
       drawString(65, 44, monthStr, monthColor);
       drawString(90, 44, "/", BLACK);
       drawString(100, 44, String(newYear), yearColor);
-      
+
       tft.setTextSize(1);
-      
+
       // Отображаем возможные значения для текущего поля
       if (Hlistnow == 2) { // День
         drawString(30, 30, String(newDay - 2), BLACK);
@@ -2031,19 +2034,19 @@ void processSetTD()
         drawString(100, 65, String(newYear + 1), BLACK);
         drawString(100, 76, String(newYear + 2), BLACK);
       }
-      
+
       // Подсказки
       drawString(13, 100, "Use <> to switch", TFT_WHITE, BACKGROUND_COLOR);
       drawString(13, 110, "Press to save", TFT_GREEN, BACKGROUND_COLOR);
-      
+
       flag27 = 1;
     }
-    
+
     // Обработка джойстика для даты
     if (millis() - lastpresstimer1 > 300)
     {
       lastpresstimer1 = millis();
-      
+
       // Переключение между полями
       if (pressnow == 4) { // Вправо
         if (Hlistnow < 4) {
@@ -2057,7 +2060,7 @@ void processSetTD()
           flag27 = 0;
         }
       }
-      
+
       // Изменение значений
       if (Hlistnow == 2) { // День
         if (pressnow == 1) { // Вверх
@@ -2101,7 +2104,7 @@ void processSetTD()
         if (newDay > maxDays) newDay = maxDays;
         flag27 = 0;
       }
-      
+
       // Сохранение
       if (pressnow == 3 && flagpress == 0)
       {
@@ -2119,10 +2122,10 @@ void update_RTC(int hourIndex, int minuteIndex, int second, int day, int month, 
   // Преобразуем индексы обратно в числа
   int hour = hourIndex; // Индекс совпадает с часом
   int minute = minuteIndex; // Индекс совпадает с минутой
-  
+
   DateTime setTD(year, month, day, hour, minute, second);
   rtc.adjust(setTD);
-  
+
   // Обновляем глобальную переменную now
   now = rtc.now();
 }
@@ -2650,7 +2653,7 @@ void diagnostic_process(uint8_t preset)
 int Dialog_message(const String title, const String message, int num_of_selections, const String sel1, const String sel2, const String sel3)
 {
   int selected_item = 0;
-  
+
   // Отрисовка диалога
   tft.fillRect(15, 15, TFT_HEIGHT - 30, TFT_WIDTH - 30, 0x9CF3);
   tft.drawRect(15, 15, TFT_HEIGHT - 30, TFT_WIDTH - 30, 0x0000);
@@ -2660,10 +2663,10 @@ int Dialog_message(const String title, const String message, int num_of_selectio
   drawTextInDialog(message);
   tft.setTextColor(TFT_BLACK);
   drawJpeg("/znak_voprosa.jpg", 24, 40);
-  
+
   uint32_t dialogStartTime = millis();
   const uint32_t DIALOG_TIMEOUT = 30000;
-  
+
   // Без кнопок - просто ждем
   if (num_of_selections == 0)
   {
@@ -2675,7 +2678,7 @@ int Dialog_message(const String title, const String message, int num_of_selectio
     }
     return 0;
   }
-  
+
   // Отрисовка кнопок
   if (num_of_selections == 1)
   {
@@ -2698,19 +2701,19 @@ int Dialog_message(const String title, const String message, int num_of_selectio
     tft.drawRect(101, 95, 30, 12, 0x000000);
     tft.drawString(sel3, 103, 95);
   }
-  
+
   // Ожидание выбора
   while (true)
   {
     yield();
     opros();
-    
+
     // Таймаут
     if (millis() - dialogStartTime > DIALOG_TIMEOUT) {
       Serial.println("Dialog timeout!");
       return 0;
     }
-    
+
     if (millis() - lastpresstimer1 > 300)
     {
       if (num_of_selections == 1 && pressnow == 3 && flagpress == 0)
@@ -2756,7 +2759,7 @@ int Dialog_message(const String title, const String message, int num_of_selectio
         }
       }
     }
-    
+
     delay(20);
   }
 }
@@ -2821,7 +2824,7 @@ void DEBUG(String parametr) {
     Serial.print("flag3: " + String(flag3) + "  ");
     Serial.print("flag4: " + String(flag4) + "  ");
     Serial.print("flag5: " + String(flag5) + "  ");
-    Serial.print("flag6: " + String(flag6) + "  "); 
+    Serial.print("flag6: " + String(flag6) + "  ");
     Serial.print("flag7: " + String(flag7) + "  ");
     Serial.print("flag8: " + String(flag8) + "  ");
     Serial.print("flag9: " + String(flag9) + "  ");
@@ -2890,7 +2893,7 @@ void loop()
     selectorfunc = 0;
     clearArrLen();
     ZeroFlags();
-    tft.init(); 
+    tft.init();
     lastFunctionCall = millis();
   }
   switch (selectorfunc)
@@ -2980,7 +2983,6 @@ void loop()
   }
   }
 }
-// Глобальная переменная для результата выбора файла
 /**
  * Универсальная функция выбора файла с фильтром по расширению
  * .@param extension - расширение файла (например ".ir", ".nrf", ".txt")
@@ -2992,7 +2994,7 @@ String selectFileWithExtension(String extension, String title) {
   uint8_t oldSelector = selectorfunc;
   uint8_t oldListnow = listnow;
   bool oldExplorer = explorer;
-  
+
   // Временные переменные для файлового менеджера
   static std::vector<String> tempObjects;
   static std::vector<char> tempTypes;
@@ -3002,7 +3004,7 @@ String selectFileWithExtension(String extension, String title) {
   static bool initialized = false;
   static int selectedIndex = 0;
   static int scrollOffset = 0;
-  
+
   // Инициализация при первом вызове
   if (!initialized) {
     tempCurrentPath = "/";
@@ -3014,7 +3016,7 @@ String selectFileWithExtension(String extension, String title) {
     tempNumObjects = 0;
     initialized = true;
   }
-  
+
   // Загрузка содержимого директории
   if (tempObjects.empty()) {
     File root = SD.open(tempCurrentPath);
@@ -3036,7 +3038,7 @@ String selectFileWithExtension(String extension, String title) {
               shouldAdd = (extension == "");
             }
           }
-          
+
           if (shouldAdd) {
             tempObjects.push_back(fileName);
             tempTypes.push_back(file.isDirectory() ? 'D' : 'F');
@@ -3049,25 +3051,27 @@ String selectFileWithExtension(String extension, String title) {
       root.close();
     }
   }
-  
+
   // Параметры отображения
-  const int ITEMS_PER_PAGE = 7;
+  const int ITEMS_PER_PAGE = 6;
   int totalPages = (tempNumObjects + ITEMS_PER_PAGE - 1) / ITEMS_PER_PAGE;
   if (totalPages < 1) totalPages = 1;
-  
+
   // Обработка навигации
   bool exit = false;
   String result = "";
-  
+
   while (!exit) {
     // Отрисовка интерфейса
+    static bool needToRedraw = 1;
+    if(needToRedraw) {
     tft.fillScreen(TFT_WHITE);
-    
+
     // Заголовок
     tft.fillRect(0, 0, TFT_HEIGHT, 20, 0x55BF);
     tft.drawString(title, (TFT_HEIGHT - tft.textWidth(title)) / 2, 5);
     tft.drawFastHLine(0, 20, TFT_HEIGHT, TFT_BLACK);
-    
+
     // Текущий путь
     String displayPath = tempCurrentPath;
     if (displayPath.length() > 30) {
@@ -3075,41 +3079,39 @@ String selectFileWithExtension(String extension, String title) {
     }
     tft.drawString(displayPath, 5, 22);
     tft.drawFastHLine(0, 32, TFT_HEIGHT, TFT_BLACK);
-    
+
     // Фильтр
     String filterText = extension == "" ? "All files" : extension;
     tft.drawString("Filter: " + filterText, TFT_HEIGHT - 70, 22);
-    
+
     // Рамки для элементов
     for (int i = 0; i < ITEMS_PER_PAGE; i++) {
       int yPos = 35 + (12 * i);
       tft.drawRect(5, yPos, TFT_HEIGHT - 10, 12, TFT_BLACK);
     }
-    
+
     // Отображение элементов текущей страницы
     int startIdx = tempCurrentPage * ITEMS_PER_PAGE;
     for (int i = 0; i < ITEMS_PER_PAGE && (startIdx + i) < tempNumObjects; i++) {
       int idx = startIdx + i;
       int yPos = 36 + (12 * i);
-      
+
       // Подсветка выбранного элемента
       if (idx == selectedIndex) {
         tft.fillRect(6, yPos, TFT_HEIGHT - 12, 11, TFT_BLUE);
       }
-      
-      // Иконка и имя
-      String icon = (tempTypes[idx] == 'D') ? "📁 " : "📄 ";
-      uint16_t color = (tempTypes[idx] == 'D') ? TFT_YELLOW : TFT_BLACK;
-      
+
+      uint16_t color = TFT_BLACK;
+
       String displayName = tempObjects[idx];
       if (displayName.length() > 25) {
         displayName = displayName.substring(0, 22) + "...";
       }
-      
+
       tft.setTextColor(color);
       tft.setCursor(8, yPos + 1);
-      tft.print(icon + displayName);
-      
+      tft.print(displayName);
+
       // Размер файла для не-папок
       if (tempTypes[idx] == 'F') {
         String fullPath = normalizePath(tempCurrentPath + "/" + tempObjects[idx]);
@@ -3125,38 +3127,20 @@ String selectFileWithExtension(String extension, String title) {
         }
       }
     }
-    
-    // Статусбар с информацией
-    tft.fillRect(0, TFT_WIDTH - 20, TFT_HEIGHT, 20, 0x55BF);
-    tft.drawFastHLine(0, TFT_WIDTH - 20, TFT_HEIGHT, TFT_BLACK);
-    
-    String status = "";
-    if (selectedIndex < tempNumObjects) {
-      if (tempTypes[selectedIndex] == 'D') {
-        status = "Folder selected. Press OK to enter";
-      } else {
-        status = "File selected. Press OK to choose";
-      }
-    }
-    tft.drawString(status, 5, TFT_WIDTH - 18);
-    
+
     // Информация о странице
     String pageInfo = "Page " + String(tempCurrentPage + 1) + "/" + String(totalPages);
     tft.drawString(pageInfo, TFT_HEIGHT - 60, TFT_WIDTH - 18);
-    
-    // Подсказки
-    tft.drawString("UP/DOWN: Navigate", 5, TFT_WIDTH - 8);
-    tft.drawString("OK: Select", TFT_HEIGHT - 80, TFT_WIDTH - 8);
-    tft.drawString("BACK: Cancel", TFT_HEIGHT - 40, TFT_WIDTH - 8);
-    
-    // Обработка нажатий
+    needToRedraw = 0;
+  }
     opros();
-    
+
     if (millis() - lastpresstimer1 > 300) {
       lastpresstimer1 = millis();
-      
+
       // Навигация вверх
       if (pressnow == 1) {
+        needToRedraw = 1;
         if (selectedIndex > 0) {
           selectedIndex--;
           if (selectedIndex < tempCurrentPage * ITEMS_PER_PAGE) {
@@ -3166,6 +3150,7 @@ String selectFileWithExtension(String extension, String title) {
       }
       // Навигация вниз
       else if (pressnow == 5) {
+        needToRedraw = 1;
         if (selectedIndex < tempNumObjects - 1) {
           selectedIndex++;
           if (selectedIndex >= (tempCurrentPage + 1) * ITEMS_PER_PAGE) {
@@ -3176,7 +3161,8 @@ String selectFileWithExtension(String extension, String title) {
       // Выбор
       else if (pressnow == 3 && flagpress == 0) {
         flagpress = 1;
-        
+        needToRedraw = 1;
+
         if (selectedIndex < tempNumObjects) {
           if (tempTypes[selectedIndex] == 'D') {
             // Вход в папку
@@ -3215,19 +3201,16 @@ String selectFileWithExtension(String extension, String title) {
         result = ""; // Пустая строка = отмена
       }
     }
-    
+
     delay(20);
   }
-  
+
   // Восстановление контекста
   initialized = false;
   tempObjects.clear();
   tempTypes.clear();
-  
-  // Очистка экрана и возврат
-  tft.fillScreen(TFT_BLACK);
-  drawBoards();
-  
+
+  ZeroFlags();
   return result;
 }
 /**
@@ -3238,25 +3221,202 @@ String selectFileWithExtension(String extension, String title) {
  */
 String selectFileSimple(String extension, String prompt) {
   String filePath = selectFileWithExtension(extension, prompt);
-  
+
   if (filePath != "") {
     // Подтверждение выбора
-    int result = Dialog_message("File selected", 
-                                "Selected:\n" + filePath + "\nUse this file?", 
+    int result = Dialog_message("File selected",
+                                "Selected:\n" + filePath + "\nUse this file?",
                                 2, "Yes", "No");
     if (result != 1) {
       return ""; // Пользователь передумал
     }
   }
-  
+
   return filePath;
 }
+
+void JPGViewer_process(String path) {
+
+}
+
+int Xbeforeposition = 0;
+int Ycurrentposition = 0;
+int Ybeforeposition = 0;
+bool needToRedrawAllLines = 0;
+bool needToRedrawOneLine = 0;
+int needToRedrawtwoLines[2];
+int currentVidimstr = 0;
+int beginNumStr = 0;
+int endNumStr = 0;
+int filestrposition = 0;
+std::vector<int> BeginsOfStr;
+
+int utf8len(const String& str) {
+  int len = 0;
+  for (size_t i = 0; i < str.length(); i++) {
+    uint8_t c = str[i];
+    if (c < 0x80 || c >= 0xC0) len++;
+  }
+  return len;
+}
+
+String obrezat(const String& str, int maxChars) {
+  int count = 0;
+  for (size_t i = 0; i < str.length(); i++) {
+    uint8_t c = str[i];
+    if (c < 0x80 || c >= 0xC0) {
+      count++;
+      if (count > maxChars) {
+        return str.substring(0, i);
+      }
+    }
+  }
+  return str;
+}
+
+void TextILO_process(String path)
+{
+  File textFile = SD.open(path);
+  if (!flag5)
+  {
+    textFile.seek(0);
+    std::vector<int>().swap(BeginsOfStr);
+    BeginsOfStr.push_back(0);
+    while (textFile.available())
+    {
+      if (textFile.find("\n"))
+      {
+        BeginsOfStr.push_back(textFile.position());
+      }
+      else
+      {
+        break;
+      }
+    }
+    flag5 = !flag5;
+  }
+  static int countofstr = BeginsOfStr.size();
+  if (currentVidimstr < 0)
+  {
+    currentVidimstr = 0;
+    if (beginNumStr > 0)
+    {
+      beginNumStr--;
+    }
+  }
+  if (currentVidimstr > 10)
+  {
+    currentVidimstr = 10;
+    if (beginNumStr + 10 < countofstr)
+    {
+      beginNumStr++;
+    }
+  }
+  if (countofstr < 12)
+  {
+    endNumStr = countofstr;
+  }
+  else
+  {
+    endNumStr = beginNumStr + 11;
+  }
+  // interface
+  if (!flag1)
+  {
+    tft.fillScreen(TFT_BLACK);
+    tft.setTextColor(TFT_WHITE);
+    /*-----NAME-----
+    ~
+    ~
+    ~
+    ~
+    ~
+    ~
+    ~
+    ~
+    ----ACT.MENU----
+    */
+    String filename = textFile.name();
+    filename = filename.substring(0, filename.lastIndexOf("."));
+    if (filename.length() > 23)
+    {
+      filename = filename.substring(0, 22);
+      filename = "-" + filename + "-";
+    }
+    else
+    {
+      while (filename.length() < 25)
+      {
+        filename = "-" + filename + "-";
+      }
+    }
+    tft.drawRect(0, 0, TFT_HEIGHT, 11, TFT_WHITE);
+    tft.drawCentreString(filename, TFT_HEIGHT / 2, 2, 1);
+    for (uint8_t x = 0; x < 11; x++)
+    {
+      drawString(2, 13 + (9 * x), "~", TFT_WHITE);
+    }
+    tft.drawRect(0, TFT_WIDTH - 11, TFT_HEIGHT, 11, TFT_WHITE);
+    flag1 = !flag1;
+  }
+  static bool rwState = 0;
+  int activeElement = 0;
+  if (!flag2)
+  {
+    drawString(6, TFT_WIDTH - 9, "Save", (activeElement == 1) ? TFT_BLACK : TFT_WHITE);
+    drawString(36, TFT_WIDTH - 9, "Close", (activeElement == 2) ? TFT_BLACK : TFT_WHITE);
+    drawString(70, TFT_WIDTH - 9, "Erase", (activeElement == 3) ? TFT_BLACK : TFT_WHITE);
+    if (rwState == 0)
+      drawString(125, TFT_WIDTH - 9, "ReadM", (activeElement == 4) ? TFT_BLACK : TFT_WHITE);
+    if (rwState == 1)
+      drawString(125, TFT_WIDTH - 9, "WriteM", (activeElement == 4) ? TFT_BLACK : TFT_WHITE);
+    flag2 = !flag2;
+  }
+  if (!flag3)
+  {
+    textFile.seek(0);
+    filestrposition = 0;
+    flag3 = !flag3;
+  }
+  static int maxPages;
+  static int currentPage;
+  if (!flag4)
+  {
+    for (int i = beginNumStr, j = 0; i < endNumStr; i++, j++) {
+      textFile.seek(BeginsOfStr[i]);
+      String curS = textFile.readStringUntil('\n');
+      maxPages = max(maxPages, utf8len(curS));
+      filestrposition = i;
+      if (utf8len(curS) > 25) {
+        curS = obrezat(curS, 24);
+      }
+      drawString(8, 13 + (9 * j), curS, TFT_WHITE);
+    }
+    flag4 = !flag4;
+  }
+  textFile.close();
+}
+
+void FileExec(String path) {
+  String extension = path.substring(path.lastIndexOf("."));
+  if (extension == ".txt" || extension == ".dat") {
+    TextILO_process(path);
+  }
+  if (extension == ".jpg") {
+    JPGViewer_process(path);
+  }
+  else {
+    Dialog_message("Unknown Extens.", "The device cannot open this file type (for now)", 0);
+    exitFunc();
+  }
+}
+
 void FileManager() {
   std::vector<char> Object_types = {};
   const uint8_t NUM_OF_OBJECTS_IN_PAGE = 7;
   static int numOfObjects = 0;
   static int countOfPages = 1;
-  
+
   static String prevPath = "";
   if (currentPath != prevPath) {
     Objects.clear();
@@ -3267,7 +3427,7 @@ void FileManager() {
     currentPage = 0;
     prevPath = currentPath;
   }
-  
+
   if (lastPage != currentPage) {lastPage = currentPage; flag10 = 0; flag13 = 0;}
   if (!flag11) {
     File root = SD.open(currentPath);
@@ -3427,12 +3587,21 @@ void FileManager() {
         std::vector<String>().swap(Objects);
         std::vector<char>().swap(Object_types);
       }
+      if (file2.isDirectory()) {
+        file2.close();
+        ZeroFlags();
+        currentPage = 0;
+        numOfObjects = 0;
+        std::vector<String>().swap(Objects);
+        std::vector<char>().swap(Object_types);
+        FileExec(normalizePath(currentPath + "/" + Objects[listnow - 1 + (7 * currentPage)]));
+        exitFunc();
+      }
     }
     if (pressnow == 4 && flagpress == 0) {
       flagpress = 1;
       explorer = 0;
     }
-      //actionMenu 
       while (explorer == 0) {
         static int position;
         static int last_position;
@@ -3445,7 +3614,7 @@ void FileManager() {
         if (!flag32) {last_position = 0; position = 0; flag32 = 1;}
         if (last_position != position) {
           flag16 = 0;
-          tft.fillRect(23, 38 + (13 * last_position) - (2 * last_position), 93, 11, 0xCE79); 
+          tft.fillRect(23, 38 + (13 * last_position) - (2 * last_position), 93, 11, 0xCE79);
           last_position = position;
         }
         if (!flag15) {
@@ -3475,7 +3644,7 @@ void FileManager() {
         if (pressnow == 5 && millis() - lastpresstimer1 > 500) {lastpresstimer1 = millis(); position++; flag16 = 0;}
         if (pressnow == 1 && millis() - lastpresstimer1 > 500) {lastpresstimer1 = millis(); position--; flag16 = 0;}
         if (pressnow == 2 && millis() - lastpresstimer1 > 500) {
-          lastpresstimer1 = millis(); 
+          lastpresstimer1 = millis();
           explorer = 1;
           ZeroFlags();
           currentPage = 0;
@@ -3489,7 +3658,7 @@ void FileManager() {
             String fullFilePath1 = normalizePath(currentPath + "/" + Objects[listnow - 1 + (7 * currentPage)]);
             File file1 = SD.open(fullFilePath1);
           switch(position) {
-            case 0: 
+            case 0:
             for (int i = 1; i <= 200; i++) {
               String folderName = "/NewFolder" + String(i);
               String fullPath = normalizePath(currentPath + "/NewFolder" + String(i));
@@ -3513,13 +3682,13 @@ void FileManager() {
             file1.close();
             if (file1.isDirectory()) {
               if (SD.remove(fullFilePath1)) {
-                textInStatusBar = "file was deleted!"; 
+                textInStatusBar = "file was deleted!";
               } else {
                 textInStatusBar = "failed to del file!";
               }
             } else {
               if (SD.rmdir(fullFilePath1)) {
-                textInStatusBar = "dir was deleted!"; 
+                textInStatusBar = "dir was deleted!";
               } else {
                 textInStatusBar = "failed to del dir! not empty?";
               }
@@ -3652,7 +3821,7 @@ void moveFile() {
       int yPos = 40 + (12 * i);
       if (idx == target_listnow) {
         tft.fillRect(5, yPos - 1, TFT_HEIGHT - 10, 12, TFT_BLUE);
-      } 
+      }
       String icon = (target_Object_types[idx] == 'D') ? "📁 " : "📄 ";
       tft.drawString(icon + target_Objects[idx], 8, yPos);
     }
@@ -3725,8 +3894,8 @@ void moveFile() {
   else if (move_step == 2) {
     String fileName = sourcePath.substring(sourcePath.lastIndexOf('/') + 1);
     destPath = targetPath + "/" + fileName;
-    int result = Dialog_message("Confirm move", 
-                                "Move to:\n" + destPath + "\n\nConfirm?", 
+    int result = Dialog_message("Confirm move",
+                                "Move to:\n" + destPath + "\n\nConfirm?",
                                 2, "Move", "Cancel");
     if (result == 1) {
       if (SD.rename(sourcePath, destPath)) {
@@ -3942,14 +4111,14 @@ void anim()
     drawString(110, 100, "Helpy", WHITE);
       }
       if (animflag == 1)
-      { 
+      {
         drawJpeg("/ESP_EPTD/EPTD_SPRITES/Helpy/anim1/menu2.jpg", 103, 30);
         tft.fillRect(103, 98, 45, 12, BLACK);
     tft.drawRect(103, 30, 45, 69, BLACK);
     drawString(110, 100, "Helpy", WHITE);
       }
       if (animflag == 2)
-      { 
+      {
         drawJpeg("/ESP_EPTD/EPTD_SPRITES/Helpy/anim1/menu3.jpg", 103, 30);
         tft.fillRect(103, 98, 45, 12, BLACK);
     tft.drawRect(103, 30, 45, 69, BLACK);
@@ -4004,11 +4173,11 @@ void anim()
       anim_delay = millis();
       if (animflag == 0)
       {
-        drawJpeg("/ESP_EPTD/EPTD_SPRITES/Helpy/anim2/1.jpg", 112, 55);
+        drawJpeg("/ESP_EPTD/EPTD_SPRITES/Helpy/anim2/1.jpg", 98, 45);
       }
       if (animflag == 1)
       {
-        drawJpeg("/ESP_EPTD/EPTD_SPRITES/Helpy/anim2/2.jpg", 112, 55);
+        drawJpeg("/ESP_EPTD/EPTD_SPRITES/Helpy/anim2/2.jpg", 98, 45);
       }
       animflag = !animflag;
     }
@@ -4275,7 +4444,7 @@ void joystick()
     flagpress = 0;
     pressnow = 0;
   }
-  
+
 }
 bool tft_output(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t *bitmap)
 {
