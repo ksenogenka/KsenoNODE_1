@@ -414,6 +414,7 @@ String getIRFilename();
 bool copyFile(const String srcPath, const String dstPath);
 String readLine(File &file);
 void buildLineIndex(File file);
+int utf8len(const String &str);
 RTC_DS1307 rtc;
 const uint8_t nrf24l01NCS = 15;
 const uint8_t nrf24l01CE = 25;
@@ -603,6 +604,7 @@ byte wifimode = 0;
 uint16_t textanimcount = 0;
 uint32_t textdelay = 0;
 File textFile;
+bool exitrequest = 0;
 // карта настроек по адресам: DEUI 0 (1 байт), wifimode 1 (1 байт)...
 //  Сохранение raw данных в файл
 String getIRFilename()
@@ -3516,6 +3518,77 @@ String selectFileSimple(String extension, String prompt)
 
 void JPGViewer_process(String path)
 {
+  opros();
+  static String FILENAME;
+  if (!flag3) {
+    flag3 = !flag3;
+    File file = SD.open(path, FILE_READ);
+    String filename = file.name();
+    file.close();
+    filename = filename.substring(0, filename.lastIndexOf("."));
+    if (utf8len(filename) > 23)
+    {
+      filename = filename.substring(0, 22);
+      filename = "-" + filename + "-";
+    }
+    else
+    {
+      while (utf8len(filename) > 25)
+      {
+        filename = "-" + filename + "-";
+      }
+    }
+    FILENAME = filename;
+  }
+  if (!flag1) {
+    flag1 = !flag1;
+    tft.fillScreen(TFT_BLACK);
+    File file = SD.open(path);
+    uint16_t imgWidth, imgHeight;
+    uint8_t x = 0;
+    uint8_t y = 0;
+    uint8_t sizeDivisor = 1;
+  if (file)
+  {
+    JRESULT res = TJpgDec.getSdJpgSize(&imgWidth, &imgHeight, path);
+    if (imgHeight > TFT_WIDTH || imgWidth > TFT_HEIGHT) {
+      float k1 = imgHeight / TFT_WIDTH;
+      float k2 = imgWidth / TFT_HEIGHT;
+      float maxk = max(k1, k2);
+      if (maxk <= 2.0f) {TJpgDec.setJpgScale(2); sizeDivisor = 2;}
+      else if (maxk <= 4.0f) {TJpgDec.setJpgScale(4); sizeDivisor = 4;}
+      else {TJpgDec.setJpgScale(8); sizeDivisor = 8;}
+    }
+    if (imgWidth / sizeDivisor < TFT_HEIGHT) {
+      x = (TFT_HEIGHT - imgWidth / sizeDivisor) / 2;
+    }
+    if (imgHeight / sizeDivisor < TFT_WIDTH) {
+      y = (TFT_WIDTH - imgHeight / sizeDivisor) / 2;
+    }
+    TJpgDec.drawSdJpg(x, y, file);
+    TJpgDec.setJpgScale(1);
+    file.close();
+  }
+  }
+  if (!flag2) {
+    flag2 = !flag2;
+    tft.fillRect(0, 0, TFT_HEIGHT, 11, TFT_WHITE);
+    tft.drawCentreString(FILENAME, TFT_HEIGHT / 2, 2, 1);
+    tft.fillRoundRect(0, TFT_WIDTH - 11, TFT_HEIGHT, 11, 5, TFT_WHITE);
+    drawString(4, TFT_WIDTH - 9, "press: ", TFT_BLACK);
+    drawString(41, TFT_WIDTH - 9, "UP", TFT_RED);
+    drawString(53, TFT_WIDTH - 9, "for EXIT", TFT_BLACK);
+  }
+  if (millis() - lastpresstimer1 > 500) {
+    if (pressnow == 1) {
+      exitflag = 1;
+    }
+  }
+  if (exitflag) {
+    FILENAME = "";
+    exitFunc();
+    exitrequest = 1;
+  }
 }
 int Xcurrentposition = 0;
 int Xbeforeposition = 0;
@@ -3527,7 +3600,6 @@ int needToRedrawtwoLines[2];
 int currentVidimstr = 0;
 int beginNumStr = 0;
 int endNumStr = 0;
-bool exitrequest = 0;
 int filestrposition = 0;
 std::vector<int> BeginsOfStr;
 int actionmenupos = 0;
@@ -4157,7 +4229,9 @@ void FileExec(String path)
   }
   else if (extension == ".jpg")
   {
+    while (exitrequest == 0) {
     JPGViewer_process(path);
+    }
   }
   else
   {
