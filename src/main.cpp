@@ -415,6 +415,7 @@ bool copyFile(const String srcPath, const String dstPath);
 String readLine(File &file);
 void buildLineIndex(File file);
 int utf8len(const String &str);
+void transmitIRFile(String path);
 RTC_DS1307 rtc;
 const uint8_t nrf24l01NCS = 15;
 const uint8_t nrf24l01CE = 25;
@@ -481,7 +482,7 @@ public:
     return true;
   }
 };
-WavePlayer sound(16, 0);
+WavePlayer sound(26, 0);
 RF24 radio(nrf24l01CE, nrf24l01NCS);
 const String channels[] = {"EACH", "EVERY_SECOND", "EVERY_THIRD", "EVERY_TENTH"};
 const rf24_datarate_e nrfSpeeds[] = {RF24_250KBPS, RF24_1MBPS, RF24_2MBPS};
@@ -619,6 +620,39 @@ String getIRFilename()
 }
 uint8_t IRBUFFER[512];
 uint64_t lastMicros = 0;
+void transmitIRFile(String path)
+{
+  File irFile = SD.open(path, FILE_READ);
+  if (!irFile) return;
+
+  const uint8_t IR_CARRIER_CHANNEL = 2;   // отдельный от "sound" (канал 0) LEDC-канал
+  const uint32_t IR_CARRIER_FREQ = 38000; // стандартная несущая ИК
+  const uint8_t IR_CARRIER_RES = 8;
+  const uint8_t IR_DUTY = 85;             // ~33% скважность
+
+  ledcSetup(IR_CARRIER_CHANNEL, IR_CARRIER_FREQ, IR_CARRIER_RES);
+  ledcAttachPin(IKtransmitter, IR_CARRIER_CHANNEL);
+  ledcWrite(IR_CARRIER_CHANNEL, 0);
+
+  const uint16_t SAMPLE_PERIOD_US = 17; // тот же шаг, что и при записи в RecordIR()
+  uint8_t buffer[512];
+  uint64_t nextSample = micros();
+
+  while (irFile.available())
+  {
+    size_t bytesRead = irFile.read(buffer, sizeof(buffer));
+    for (size_t i = 0; i < bytesRead; i++)
+    {
+      while ((int64_t)(micros() - nextSample) < 0) {} // ждём точку следующего сэмпла
+      ledcWrite(IR_CARRIER_CHANNEL, buffer[i] ? IR_DUTY : 0);
+      nextSample += SAMPLE_PERIOD_US;
+    }
+  }
+
+  ledcWrite(IR_CARRIER_CHANNEL, 0);
+  ledcDetachPin(IKtransmitter);
+  irFile.close();
+}
 void RecordIR()
 {
   repairColor = TFT_DARKCYAN;
@@ -775,7 +809,7 @@ void IRfunc()
         String filePath = selectFileWithExtension(".ir", "Select IR signal");
         if (filePath != "")
         {
-          // playIRSignal(filePath);
+          transmitIRFile(filePath);
           flag13 = 0;
           flag12 = 0;
         }
@@ -3290,7 +3324,7 @@ String selectFileWithExtension(String extension, String title)
   static int scrollOffset = 0;
   if (!initialized)
   {
-    tempCurrentPath = "/";
+    tempCurrentPath = (extension == ".ir") ? "/ir" : "/"; // старт сразу в нужной папке
     tempCurrentPage = 0;
     selectedIndex = 0;
     scrollOffset = 0;
@@ -3299,58 +3333,60 @@ String selectFileWithExtension(String extension, String title)
     tempNumObjects = 0;
     initialized = true;
   }
-  if (tempObjects.empty())
-  {
-    File root = SD.open(tempCurrentPath);
-    if (root)
-    {
-      File file = root.openNextFile();
-      while (file)
-      {
-        String fullName = String(file.name());
-        String fileName = fullName;
-        int lastSlash = fileName.lastIndexOf('/');
-        if (lastSlash >= 0)
-          fileName = fileName.substring(lastSlash + 1);
-        if (fileName.length() > 0 && fileName[0] != '.')
-        {
-          bool shouldAdd = file.isDirectory();
-          if (!shouldAdd)
-          {
-            int dotIndex = fileName.lastIndexOf('.');
-            if (dotIndex > 0)
-            {
-              String fileExt = fileName.substring(dotIndex);
-              fileExt.toLowerCase();
-              shouldAdd = (extension == "" || fileExt == extension);
-            }
-            else
-            {
-              shouldAdd = (extension == "");
-            }
-          }
-          if (shouldAdd)
-          {
-            tempObjects.push_back(fileName);
-            tempTypes.push_back(file.isDirectory() ? 'D' : 'F');
-            tempNumObjects++;
-          }
-        }
-        file = root.openNextFile();
-        yield();
-      }
-      root.close();
-    }
-  }
   const int ITEMS_PER_PAGE = 6;
-  int totalPages = (tempNumObjects + ITEMS_PER_PAGE - 1) / ITEMS_PER_PAGE;
-  if (totalPages < 1)
-    totalPages = 1;
+  int totalPages = 1;
   bool exit = false;
   String result = "";
   while (!exit)
   {
     static bool needToRedraw = 1;
+    if (tempObjects.empty()) // теперь пересканирует при каждом входе в папку
+    {
+      File root = SD.open(tempCurrentPath);
+      if (tempCurrentPath != "/") {
+        tempObjects.push_back("..");
+        tempTypes.push_back('D');
+        tempNumObjects++;
+      }
+      if (root)
+      {
+        File file = root.openNextFile();
+        while (file)
+        {
+          String fullName = String(file.name());
+          String fileName = fullName;
+          int lastSlash = fileName.lastIndexOf('/');
+          if (lastSlash >= 0) fileName = fileName.substring(lastSlash + 1);
+          if (fileName.length() > 0 && fileName[0] != '.')
+          {
+            bool shouldAdd = file.isDirectory();
+            if (!shouldAdd)
+            {
+              int dotIndex = fileName.lastIndexOf('.');
+              if (dotIndex > 0)
+              {
+                String fileExt = fileName.substring(dotIndex);
+                fileExt.toLowerCase();
+                shouldAdd = (extension == "" || fileExt == extension);
+              }
+              else shouldAdd = (extension == "");
+            }
+            if (shouldAdd)
+            {
+              tempObjects.push_back(fileName);
+              tempTypes.push_back(file.isDirectory() ? 'D' : 'F');
+              tempNumObjects++;
+            }
+          }
+          file = root.openNextFile();
+          yield();
+        }
+        root.close();
+      }
+      totalPages = (tempNumObjects + ITEMS_PER_PAGE - 1) / ITEMS_PER_PAGE;
+      if (totalPages < 1) totalPages = 1;
+      needToRedraw = 1;
+    }
     if (needToRedraw)
     {
       tft.fillScreen(TFT_WHITE);
