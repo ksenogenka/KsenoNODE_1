@@ -1,5 +1,5 @@
 #define USER_SETUP_INFO "User_Setup"
-#define ST7735_DRIVER 
+#define ST7735_DRIVER
 #define TFT_WIDTH  128
 #define TFT_HEIGHT 160
 #define TFT_MOSI 23

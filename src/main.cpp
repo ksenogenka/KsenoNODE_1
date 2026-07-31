@@ -18,6 +18,8 @@
 #include <lua.h>
 #include <lualib.h>
 #include <lauxlib.h>
+#include <driver/i2s.h>
+#define IR_SAMPLE_PERIOD_US 17
 
 WebServer server(80);
 File uploadFile;
@@ -416,6 +418,7 @@ String readLine(File &file);
 void buildLineIndex(File file);
 int utf8len(const String &str);
 void transmitIRFile(String path);
+void ESPAV(String path);
 RTC_DS1307 rtc;
 const uint8_t nrf24l01NCS = 15;
 const uint8_t nrf24l01CE = 25;
@@ -435,54 +438,7 @@ SPIClass rfid_spi = SPIClass(VSPI);
 SPIClass tft_spi = SPIClass(VSPI);
 SPIClass LoRa_spi = SPIClass(VSPI);
 TFT_eSPI tft = TFT_eSPI();
-class WavePlayer
-{
-private:
-  int pwmPin;
-  int pwmChannel;
-  int sampleRate;
 
-public:
-  WavePlayer(int pin, int channel = 0)
-      : pwmPin(pin), pwmChannel(channel), sampleRate(8000)
-  {
-  }
-  void begin()
-  {
-    ledcSetup(pwmChannel, 100000, 8);
-    ledcAttachPin(pwmPin, pwmChannel);
-  }
-  void playPCM(const uint8_t *data, size_t length, int sampleRate = 8000)
-  {
-    int sampleDelay = 1000000 / sampleRate;
-    for (size_t i = 0; i < length; i++)
-    {
-      ledcWrite(pwmChannel, data[i]);
-      delayMicroseconds(sampleDelay);
-    }
-    ledcWrite(pwmChannel, 0);
-  }
-  bool playWAV(const char *filename)
-  {
-    File file = SD.open(filename);
-    if (!file)
-    {
-      return false;
-    }
-    file.seek(44);
-    const size_t bufferSize = 512;
-    uint8_t buffer[bufferSize];
-    while (file.available())
-    {
-      size_t bytesRead = file.read(buffer, bufferSize);
-      playPCM(buffer, bytesRead, 8000);
-    }
-    file.close();
-    ledcWrite(pwmChannel, 0);
-    return true;
-  }
-};
-WavePlayer sound(26, 0);
 RF24 radio(nrf24l01CE, nrf24l01NCS);
 const String channels[] = {"EACH", "EVERY_SECOND", "EVERY_THIRD", "EVERY_TENTH"};
 const rf24_datarate_e nrfSpeeds[] = {RF24_250KBPS, RF24_1MBPS, RF24_2MBPS};
@@ -606,15 +562,427 @@ uint16_t textanimcount = 0;
 uint32_t textdelay = 0;
 File textFile;
 bool exitrequest = 0;
+bool WAVPLAYNOW = false;
+int totalTimeAudio = 0;
+int currentTimeAudio = 0;
+int framesprogress = 0;
+int publicSampleRate = 0;
+bool restartWAVrequest = 0;
+bool pauserequest = 0;
+bool ESPAV_justEntered = true;
 // карта настроек по адресам: DEUI 0 (1 байт), wifimode 1 (1 байт)...
-//  Сохранение raw данных в файл
+class WavePlayer
+{
+private:
+  int pwmPin;
+  uint16_t volumeInt = 128;
+
+public:
+  WavePlayer(int pin, int channel = 0)
+      : pwmPin(pin)
+  {
+    (void)channel;
+  }
+
+  void begin()
+  {
+    i2s_config_t i2s_config = {
+      .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX | I2S_MODE_DAC_BUILT_IN),
+      .sample_rate = 8000,
+      .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
+      .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
+      .communication_format = I2S_COMM_FORMAT_STAND_MSB,
+      .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
+      .dma_buf_count = 8,
+      .dma_buf_len = 256,
+      .use_apll = false,
+      .tx_desc_auto_clear = true,
+      .fixed_mclk = 0
+    };
+    i2s_driver_install(I2S_NUM_0, &i2s_config, 0, NULL);
+    i2s_set_pin(I2S_NUM_0, NULL);
+    i2s_set_dac_mode(I2S_DAC_CHANNEL_LEFT_EN);
+    i2s_zero_dma_buffer(I2S_NUM_0);
+  }
+
+  void setVolume(float v)
+  {
+    if (v < 0.0f) v = 0.0f;
+    if (v > 1.0f) v = 1.0f;
+    volumeInt = (uint16_t)(v * 256);
+  }
+  int getVolumePercent() {
+    return (int)(((float)volumeInt / (float)256) * 100);
+  }
+  bool playWAV(const char *filename)
+  {
+    File file = SD.open(filename);
+    if (!file) {return false; WAVPLAYNOW = false;}
+    uint8_t hdr[12];
+    if (file.read(hdr, 12) != 12 || memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0)
+    {
+      file.close();
+      WAVPLAYNOW = false;
+      return false;
+    }
+    uint16_t numChannels = 1;
+    uint32_t sampleRate = 8000;
+    uint16_t bitsPerSample = 8;
+    uint32_t dataStartPos = 0;
+    uint32_t dataSize = 0;
+    bool haveFmt = false, haveData = false;
+    while (file.available() >= 8)
+    {
+      uint8_t chunkId[4], sizeBytes[4];
+      file.read(chunkId, 4);
+      file.read(sizeBytes, 4);
+      uint32_t chunkSize = sizeBytes[0] | (sizeBytes[1] << 8) | (sizeBytes[2] << 16) | ((uint32_t)sizeBytes[3] << 24);
+
+      if (memcmp(chunkId, "fmt ", 4) == 0)
+      {
+        uint8_t fmt[16];
+        uint32_t toRead = min(chunkSize, (uint32_t)16);
+        file.read(fmt, toRead);
+        if (chunkSize > toRead) file.seek(file.position() + (chunkSize - toRead));
+        numChannels   = fmt[2] | (fmt[3] << 8);
+        sampleRate    = fmt[4] | (fmt[5] << 8) | (fmt[6] << 16) | ((uint32_t)fmt[7] << 24);
+        bitsPerSample = fmt[14] | (fmt[15] << 8);
+        haveFmt = true;
+      }
+      else if (memcmp(chunkId, "data", 4) == 0)
+      {
+        dataSize = chunkSize;
+        haveData = true;
+        dataStartPos = file.position();
+        break;
+      }
+      else
+      {
+        if (chunkSize & 1) chunkSize++;
+        file.seek(file.position() + chunkSize);
+      }
+    }
+    publicSampleRate = sampleRate;
+    if (!haveFmt || !haveData || (bitsPerSample != 8 && bitsPerSample != 16))
+    {
+      file.close();
+      WAVPLAYNOW = false;
+      return false;
+    }
+
+    i2s_set_clk(I2S_NUM_0, sampleRate, I2S_BITS_PER_SAMPLE_16BIT, I2S_CHANNEL_MONO);
+
+    uint32_t bytesPerSample = (bitsPerSample / 8) * numChannels;
+    uint32_t totalFrames = dataSize / bytesPerSample;
+    totalTimeAudio = (uint32_t)((uint64_t)totalFrames * 1000UL / sampleRate);
+
+    const size_t BUF_FRAMES = 256;
+    uint8_t raw[BUF_FRAMES * 4];
+    int16_t out[BUF_FRAMES];
+
+    uint32_t framesLeft = totalFrames;
+    uint32_t frameCounter = 0;
+    while (framesLeft > 0)
+    {
+      framesprogress = map(frameCounter, 0, totalFrames, 0, 100);
+      currentTimeAudio = (uint32_t)((uint64_t)frameCounter * 1000UL / sampleRate);
+      size_t framesToRead = min((uint32_t)BUF_FRAMES, framesLeft);
+      size_t bytesRead = file.read(raw, framesToRead * bytesPerSample);
+      size_t framesRead = bytesRead / bytesPerSample;
+      if (framesRead == 0) break;
+
+      for (size_t i = 0; i < framesRead; i++)
+      {
+        uint8_t *frame = raw + i * bytesPerSample;
+        uint8_t sample8;
+
+        if (numChannels == 1)
+        {
+          sample8 = (bitsPerSample == 8) ? frame[0]
+                     : (uint8_t)(((int16_t)(frame[0] | (frame[1] << 8)) >> 8) + 128);
+        }
+        else
+        {
+          int32_t sum = 0;
+          for (int ch = 0; ch < numChannels; ch++)
+          {
+            if (bitsPerSample == 8) sum += frame[ch];
+            else
+            {
+              int16_t s16 = frame[ch * 2] | (frame[ch * 2 + 1] << 8);
+              sum += (s16 >> 8) + 128;
+            }
+          }
+          sample8 = (uint8_t)(sum / numChannels);
+        }
+
+        int16_t centered = (int16_t)sample8 - 128;
+        centered = (centered * volumeInt) >> 8;
+        sample8 = (uint8_t)(centered + 128);
+        out[i] = ((int16_t)sample8) << 8;
+      }
+
+      size_t bytesWritten = 0;
+      i2s_write(I2S_NUM_0, out, framesRead * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+
+      frameCounter += framesRead;
+      if ((frameCounter & 0x3FF) == 0)
+      {
+        esp_task_wdt_reset();
+        ESPAV(filename);
+        if (exitrequest)
+        {
+          i2s_zero_dma_buffer(I2S_NUM_0);
+          file.close();
+          WAVPLAYNOW = false;
+          exitFunc();
+          return true;
+        }
+        if (restartWAVrequest) {
+          restartWAVrequest = 0;
+          file.seek(dataStartPos);
+          framesLeft = totalFrames;
+          frameCounter = 0;
+          i2s_zero_dma_buffer(I2S_NUM_0); // сброс DMA-буфера, чтобы не было щелчка от старых сэмплов
+          flag5 = 0;
+        }
+        while (pauserequest) {
+          ESPAV(filename);
+        }
+      }
+      framesLeft -= framesRead;
+    }
+    i2s_zero_dma_buffer(I2S_NUM_0);
+    file.close();
+    WAVPLAYNOW = false;
+    exitrequest = 1;        // трек доигран естественно — не зацикливаем, выходим как по кнопке "Exit"
+    ESPAV_justEntered = true; // см. пункт 3 — сразу готовим guard к следующему открытию
+    return true;
+  }
+};
+WavePlayer sound(26, 0);
+
+void ESPAV(String path) {
+  joystick();
+  if (ESPAV_justEntered) {
+    if (pressnow == 0) {
+      ESPAV_justEntered = false; // кнопку отпустили — теперь можно обрабатывать нажатия
+    }
+  }
+  static String filename;
+  static uint32_t animTimer;
+  static int currentanimX = 4;
+  static String duration = "";
+  static String position = "";
+  static int maxnegativeX;
+  static bool needToRedrawFilename;
+  static int activeElement = 2;
+  static uint32_t lastmillis = 0;
+  static bool playState = false;
+  static float volume = 0;
+  static int verticalSelector = 1;
+  if (volume < 0) {
+    volume = 0;
+  }
+  if (volume > 100) {
+    volume = 100;
+  }
+  if (!WAVPLAYNOW) {
+    WAVPLAYNOW = true;
+    playState = true;
+    sound.playWAV(path.c_str());
+  }
+  duration = String(totalTimeAudio / 60000UL) + ":" + (((totalTimeAudio / 1000UL) % 60) < 10 ? "0" : "") + String((totalTimeAudio / 1000UL) % 60);
+  position = String(currentTimeAudio / 60000UL) + ":" + (((currentTimeAudio / 1000UL) % 60) < 10 ? "0" : "") + String((currentTimeAudio / 1000UL) % 60);
+  if (!flag3) {
+    File file = SD.open(path);
+    filename = file.name();
+    maxnegativeX = -(tft.textWidth(filename));
+    file.close();
+    flag3 = !flag3;
+    animTimer = millis();
+    volume = sound.getVolumePercent();
+  }
+
+  if (millis() - animTimer > 40) {
+    animTimer = millis();
+    needToRedrawFilename = 1;
+    currentanimX -= 1;
+  }
+  if (needToRedrawFilename) {
+    if (currentanimX > maxnegativeX) {
+      tft.fillRect(2, 6, 128, 7, TFT_WHITE);
+      tft.drawString(filename, currentanimX, 6);
+      tft.fillRect(0, 6, 2, 8, 0x57ef);
+      tft.fillRect(157, 6, 3, 8, 0x57ef);
+      needToRedrawFilename = false;
+    }
+    else if (currentanimX == maxnegativeX) {
+      tft.fillRect(0, 6, 2, 7, 0x57ef);
+      tft.fillRect(157, 6, 3, 8, 0x57ef);
+      currentanimX = 164;
+      needToRedrawFilename = false;
+    }
+  }
+  if (!flag1) {
+    repairColor = 0x57ef;
+    tft.fillRectVGradient(0, 0, TFT_HEIGHT, 20, TFT_BLACK, 0x57ef);
+    tft.fillRect(0, 20, TFT_HEIGHT, 60, 0x57ef);
+    tft.fillRectVGradient(0, 60, TFT_HEIGHT, TFT_WIDTH - 60, 0x57ef, TFT_BLACK);
+    drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/ESPAV_logo.jpg", 115, 17);
+    flag1 = !flag1;
+  }
+  if (!flag2) {
+    //main panel
+    tft.fillRoundRect(15, 60, TFT_HEIGHT - 30, 30, 7, TFT_WHITE);
+    tft.drawRect(17, 75, TFT_HEIGHT - 34, 4, TFT_BLACK);
+    //filename
+    tft.fillRoundRect(2, 4, 156, 11, 5, TFT_WHITE);
+    //bottom buttons
+    tft.fillRoundRect(15, 94, 25, 20, 5, (activeElement == 1) ? TFT_GREEN : TFT_WHITE);
+    tft.fillRoundRect(70, 94, 25, 20, 5, (activeElement == 2) ? TFT_GREEN : TFT_WHITE);
+    tft.fillRoundRect(120, 94, 25, 20, 5, (activeElement == 3) ? TFT_GREEN : TFT_WHITE);
+    flag2 = !flag2;
+  }
+  if (!flag7) {
+    //sound panel
+    tft.fillRoundRect(15, 20, 98, 25, 8, TFT_WHITE);
+    if ((int)volume > 0 && (int)volume < 35) {
+      drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/low_sound_white.jpg", 17, 23);
+    } else if ((int)volume > 35 && (int)volume < 60) {
+      drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/med_sound_white.jpg", 17, 23);
+    } else if ((int)volume > 60) {
+      drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/high_sound_white.jpg", 17, 23);
+    } else if ((int)volume == 0) {
+      drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/no_sound_white.jpg", 17, 23);
+    }
+    tft.fillRect(47, 32, 48, 2, TFT_WHITE);
+    tft.fillRect(47, 32, map(volume, 0, 100, 0, 48), 2, TFT_BLACK);
+    tft.fillCircle(47 + map(volume, 0, 100, 0, 48), 32, 2, TFT_BLACK);
+    tft.drawRoundRect(43, 27, 50, 11, 5, TFT_BLACK);
+    drawString(95, 29, String(sound.getVolumePercent()) + "%", TFT_BLACK, TFT_WHITE);
+    flag7 = !flag7;
+  }
+  if (!flag6) {
+    flag6 = !flag6;
+    if (activeElement == 1) {
+      drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/back_green.jpg", 16, 95);
+    }
+    else {
+      drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/back_white.jpg", 16, 95);
+    }
+    if (activeElement == 2) {
+      if(playState == 0) {
+      drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/play_green.jpg", 71, 95);
+    } else {
+      drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/pause_green.jpg", 71, 95);
+    }
+  } else {
+    if(playState == 0) {
+      drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/play_white.jpg", 71, 95);
+    } else {
+      drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/pause_white.jpg", 71, 95);
+    }
+  }
+  if (activeElement == 3) {
+    drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/exit_green.jpg", 121, 95);
+  } else {
+    drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/exit_white.jpg", 121, 95);
+  }
+  }
+  if (!flag5) {
+    tft.fillRect(18, 76, map(framesprogress, 0, 100, 0, TFT_HEIGHT - 35), 2, TFT_BLACK);
+    drawString(17, 81, position, TFT_BLACK, TFT_WHITE);
+    drawString(118, 81, duration, TFT_BLACK, TFT_WHITE);
+    drawString(20, 62, "SampleRate: " + String(publicSampleRate), TFT_BLACK, TFT_WHITE);
+    if (publicSampleRate != 44100) {
+      drawString(90, 62, "value deviation", TFT_RED, TFT_WHITE);
+    }
+    flag5 = !flag5;
+  }
+  if (millis() - lastmillis >= 1000) {
+    lastmillis = millis();
+    flag5 = false;
+  }
+  if (!ESPAV_justEntered && millis() - lastpresstimer1 > 400) {
+    lastpresstimer1 = millis();
+    if (pressnow == 1) {
+      if (verticalSelector == 1) {
+        verticalSelector = 0;
+      }
+    }
+    if (pressnow == 5) {
+      if (verticalSelector == 0) {
+        verticalSelector = 1;
+      }
+    }
+    if (pressnow == 2) {
+      if (verticalSelector == 0) {
+        volume--;
+        sound.setVolume(0.01 * (float)volume);
+        flag7 = 0;
+      } else {
+        if (activeElement > 1) {
+          activeElement--;
+          flag6 = 0;
+        }
+      }
+    }
+    if (pressnow == 4) {
+      if (verticalSelector == 0) {
+        volume++;
+        sound.setVolume(0.01 * (float)volume);
+        flag7 = 0;
+      } else {
+        if (activeElement < 3) {
+          activeElement++;
+          flag6 = 0;
+        }
+      }
+    }
+    if (pressnow == 3) {
+      if (verticalSelector == 1) {
+        switch (activeElement) {
+          case 1:
+            restartWAVrequest = 1;
+            flag6 = 0;
+          break;
+          case 2:
+            if (playState == 1) {
+              playState = 0;
+              pauserequest = 1;
+              flag6 = 0;
+            } else {
+              playState = 1;
+              pauserequest = 0;
+              flag6 = 0;
+            }
+          break;
+          case 3:
+            exitrequest = 1;
+            flag6 = 0;
+            activeElement = 2;
+            ESPAV_justEntered = true;
+            return;
+          break;
+        }
+      }
+    }
+  }
+  //debug
+  //Serial.println("currentanamX: " + String(currentanimX));
+  //Serial.println("maxnegativeX: " + String(maxnegativeX));
+  //Serial.println("animTimer: " + String(animTimer));
+  //Serial.println("lastmillis: " + String(lastmillis));
+  //Serial.println("volume: " + String((int)volume));
+}
+
 String getIRFilename()
 {
-  String filename = "/ir/IR_";
-  filename += String(now.year()) + "-";
-  filename += String(now.month()) + "-";
+  String filename = "/ESP_EPTD/EPTD_IR/IR_";
   filename += String(now.day()) + "_";
-  filename += String(now.hour());
+  filename += String(now.hour()) + "_";
+  filename += String(now.minute());
   filename += ".ir";
   return filename;
 }
@@ -625,27 +993,37 @@ void transmitIRFile(String path)
   File irFile = SD.open(path, FILE_READ);
   if (!irFile) return;
 
-  const uint8_t IR_CARRIER_CHANNEL = 2;   // отдельный от "sound" (канал 0) LEDC-канал
-  const uint32_t IR_CARRIER_FREQ = 38000; // стандартная несущая ИК
+  uint32_t sampleCount = 0;
+  for (int i = 0; i < 4; i++)
+    sampleCount |= ((uint32_t)irFile.read()) << (8 * i);
+
+  const uint8_t IR_CARRIER_CHANNEL = 2;
+  const uint32_t IR_CARRIER_FREQ = 38000;
   const uint8_t IR_CARRIER_RES = 8;
-  const uint8_t IR_DUTY = 85;             // ~33% скважность
+  const uint8_t IR_DUTY = 85; // подстраивать при тестах
 
   ledcSetup(IR_CARRIER_CHANNEL, IR_CARRIER_FREQ, IR_CARRIER_RES);
   ledcAttachPin(IKtransmitter, IR_CARRIER_CHANNEL);
   ledcWrite(IR_CARRIER_CHANNEL, 0);
 
-  const uint16_t SAMPLE_PERIOD_US = 17; // тот же шаг, что и при записи в RecordIR()
-  uint8_t buffer[512];
+  uint32_t byteCount = (sampleCount + 7) / 8;
+  uint8_t buf[512];
+  uint32_t sampleIndex = 0;
   uint64_t nextSample = micros();
 
-  while (irFile.available())
+  while (byteCount > 0)
   {
-    size_t bytesRead = irFile.read(buffer, sizeof(buffer));
-    for (size_t i = 0; i < bytesRead; i++)
+    size_t chunk = irFile.read(buf, min((uint32_t)sizeof(buf), byteCount));
+    byteCount -= chunk;
+    for (size_t i = 0; i < chunk && sampleIndex < sampleCount; i++)
     {
-      while ((int64_t)(micros() - nextSample) < 0) {} // ждём точку следующего сэмпла
-      ledcWrite(IR_CARRIER_CHANNEL, buffer[i] ? IR_DUTY : 0);
-      nextSample += SAMPLE_PERIOD_US;
+      uint8_t byteVal = buf[i];
+      for (int bit = 0; bit < 8 && sampleIndex < sampleCount; bit++, sampleIndex++)
+      {
+        while ((int64_t)(micros() - nextSample) < 0) {}
+        nextSample += IR_SAMPLE_PERIOD_US;
+        ledcWrite(IR_CARRIER_CHANNEL, (byteVal & (1 << bit)) ? IR_DUTY : 0);
+      }
     }
   }
 
@@ -733,19 +1111,45 @@ void RecordIR()
   {
     tft.fillScreen(TFT_DARKCYAN);
     drawBoards();
-    File irFile = SD.open(getIRFilename(), FILE_WRITE);
     tft.setTextSize(2);
     drawString(13, 13, "Recording IR signal...", TFT_BLACK);
-    uint32_t startMillis = millis();
-    while (millis() - startMillis < TimeOfRecord * 1000)
+
+    uint32_t maxSamples = ((uint32_t)TimeOfRecord * 1000000UL) / IR_SAMPLE_PERIOD_US;
+    uint32_t bufBytes = (maxSamples + 7) / 8;
+    uint8_t *irBuf = (uint8_t *)calloc(bufBytes, 1);
+    if (!irBuf)
     {
-      if (micros() - lastMicros >= 17)
+      Dialog_message("Error", "Not enough RAM to record", 0);
+      exitFunc();
+      return;
+    }
+
+    uint32_t sampleIndex = 0;
+    uint32_t startMillis = millis();
+    uint64_t nextSample = micros();
+    while (millis() - startMillis < (uint32_t)TimeOfRecord * 1000 && sampleIndex < maxSamples)
+    {
+      if ((int64_t)(micros() - nextSample) >= 0)
       {
-        lastMicros = micros();
-        irFile.write(!digitalRead(IKreciever));
+        nextSample += IR_SAMPLE_PERIOD_US;
+        if (!digitalRead(IKreciever))
+          irBuf[sampleIndex >> 3] |= (1 << (sampleIndex & 7));
+        sampleIndex++;
       }
     }
-    irFile.close();
+
+    File irFile = SD.open(getIRFilename(), FILE_WRITE);
+    if (irFile)
+    {
+      irFile.write((uint8_t)(sampleIndex & 0xFF));
+      irFile.write((uint8_t)((sampleIndex >> 8) & 0xFF));
+      irFile.write((uint8_t)((sampleIndex >> 16) & 0xFF));
+      irFile.write((uint8_t)((sampleIndex >> 24) & 0xFF));
+      irFile.write(irBuf, (sampleIndex + 7) / 8);
+      irFile.close();
+    }
+    free(irBuf);
+
     tft.fillScreen(TFT_DARKCYAN);
     drawBoards();
     tft.setTextSize(1);
@@ -963,7 +1367,7 @@ int preloader()
   drawString(128, 115, "0x50", WHITE, BLACK);
   TJpgDec.setJpgScale(1);
   TJpgDec.setCallback(tft_output);
-  drawJpeg("/logo.jpg", 10, 5);
+  drawJpeg("/ESP_EPTD/logo.jpg", 10, 5);
   tft.fillRect(127, 114, 32, 13, TFT_BLACK);
   drawString(128, 115, "0x51", WHITE, BLACK);
   delay(50);
@@ -996,6 +1400,11 @@ int preloader()
   drawString(10, 89, "Chip model: " + String(ESP.getChipModel()), WHITE, BLACK);
   drawString(10, 99, "CPU FREQ: " + String(ESP.getCpuFreqMHz()), WHITE, BLACK);
   delay(1500);
+  tft.fillRect(127, 114, 32, 13, TFT_BLACK);
+  drawString(128, 115, "0x80", WHITE, BLACK);
+  delay(50);
+  sound.begin();
+  delay(100);
   tft.fillRect(127, 114, 32, 13, TFT_BLACK);
   drawString(128, 115, "WW", GREEN, BLACK);
   delay(1500);
@@ -1089,7 +1498,7 @@ void ksenoDEUI()
 {
   if (!flag1)
   {
-    drawJpeg("/1.jpg", 0, 0);
+    drawJpeg("/ESP_EPTD/EPTD_WALLPAPERS/1.jpg", 0, 0);
     flag1 = 1;
   }
   if (!flag2)
@@ -3324,7 +3733,7 @@ String selectFileWithExtension(String extension, String title)
   static int scrollOffset = 0;
   if (!initialized)
   {
-    tempCurrentPath = (extension == ".ir") ? "/ir" : "/"; // старт сразу в нужной папке
+    tempCurrentPath = (extension == ".ir") ? "/ESP_EPTD/EPTD_IR/" : "/"; // старт сразу в нужной папке
     tempCurrentPage = 0;
     selectedIndex = 0;
     scrollOffset = 0;
@@ -4269,13 +4678,20 @@ void FileExec(String path)
     JPGViewer_process(path);
     }
   }
+  else if (extension == ".wav")
+  {
+    sound.setVolume(0.01f); // 40% громкости, подбери на слух
+    while(exitrequest == 0) {
+      ESPAV(path);
+    }
+  }
   else
   {
     Dialog_message("Unknown Extens.", "The device cannot open this file type (for now)", 0);
     exitFunc();
   }
 }
-
+// real 388364ms exp 194181ms
 void FileManager()
 {
   std::vector<char> Object_types = {};
