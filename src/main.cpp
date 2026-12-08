@@ -19,9 +19,14 @@
 #include <lualib.h>
 #include <lauxlib.h>
 #include <driver/i2s.h>
+#include <HTTPClient.h>
+#include <CRC32.h>
+#include <esp_system.h>
+#include <ESP32Ping.h>
+#include <bitset>
 #define IR_SAMPLE_PERIOD_US 17
-
 WebServer server(80);
+WebServer OPWD(80);
 File uploadFile;
 String htmlContent = "";
 bool sdAvailable = false;
@@ -369,8 +374,8 @@ void handleRoot()
 {
   server.send(200, "text/html", getHTML());
 }
-const char *ssid = "MTSRouter_2.4G_074685";
-const char *password = "rtU75Kue";
+String ssid = "";
+String password = "";
 void joystick();
 void drawString(int16_t x, int16_t y, const String &str, uint16_t color, uint16_t bgColor = TFT_BLACK);
 void drawIcon(int16_t x, int16_t y, char c, uint16_t color, uint16_t bgColor = TFT_BLACK);
@@ -378,15 +383,15 @@ void date_and_time();
 void opros();
 void Functions();
 void mainmenu();
-void drawBoards();
+void drawBoards(int colorA = 0xFFFFFF, int colorB = 0x000000);
 void drawSelector();
 class WavePlayer;
 void Settings();
-void FileManager();
+void K_File();
 void moveFile();
 void radio433func();
 void IRfunc();
-void RFIDfunc();
+void TimerAndStopwatchMenu();
 void Wififunc();
 void bluetoothfunc();
 void nrf24l01func();
@@ -419,6 +424,7 @@ void buildLineIndex(File file);
 int utf8len(const String &str);
 void transmitIRFile(String path);
 void ESPAV(String path);
+void credsParser(String RAWstr);
 RTC_DS1307 rtc;
 const uint8_t nrf24l01NCS = 15;
 const uint8_t nrf24l01CE = 25;
@@ -434,11 +440,9 @@ const uint8_t LoRacs = 27;
 const uint8_t LoRaDIO0 = 32;
 SPIClass sd_spi = SPIClass(VSPI);
 SPIClass nrf24l01_spi = SPIClass(HSPI);
-SPIClass rfid_spi = SPIClass(VSPI);
 SPIClass tft_spi = SPIClass(VSPI);
 SPIClass LoRa_spi = SPIClass(VSPI);
 TFT_eSPI tft = TFT_eSPI();
-
 RF24 radio(nrf24l01CE, nrf24l01NCS);
 const String channels[] = {"EACH", "EVERY_SECOND", "EVERY_THIRD", "EVERY_TENTH"};
 const rf24_datarate_e nrfSpeeds[] = {RF24_250KBPS, RF24_1MBPS, RF24_2MBPS};
@@ -468,6 +472,9 @@ const uint16_t LIGHT_GRAY = TFT_LIGHTGREY;
 const uint16_t MIDDLE_GRAY = 0x8410;
 const uint16_t DARK_GRAY = 0x4208;
 const uint16_t BACKGROUND_COLOR = 0x7BCF;
+const size_t BUF_FRAMES = 256;
+uint8_t raw[BUF_FRAMES * 4];
+int16_t out[BUF_FRAMES];
 const int EEPROM_SIZE = 512;
 uint8_t nrfselectedspeed = 0;
 uint8_t selectedchannels = 0;
@@ -539,7 +546,7 @@ int R2 = 20000;
 double k = 1.6005;
 String sourcePath;
 String targetPath = "/";
-uint8_t move_step = 0; // 0:confirm source, 1:select target dir, 2:confirm move
+uint8_t move_step = 0;
 uint8_t target_listnow = 0;
 uint8_t target_page = 0;
 std::vector<String> target_Objects;
@@ -570,12 +577,46 @@ int publicSampleRate = 0;
 bool restartWAVrequest = 0;
 bool pauserequest = 0;
 bool ESPAV_justEntered = true;
+int Xcurrentposition = 0;
+int Xbeforeposition = 0;
+int Ycurrentposition = 0;
+int Ybeforeposition = 0;
+bool needToRedrawAllLines = 0;
+bool needToRedrawOneLine = 0;
+int needToRedrawtwoLines[2];
+int currentVidimstr = 0;
+int beginNumStr = 0;
+int endNumStr = 0;
+int filestrposition = 0;
+std::vector<int> BeginsOfStr;
+int actionmenupos = 0;
+uint8_t IRBUFFER[512];
+uint64_t lastMicros = 0;
+String textILO_srcpath = "";
+String WIFICRED = "";
+bool sortMenuActive = false;
+int  sortMenuPos    = 0;
+unsigned long sortMenuTimer = 0;
+std::vector<char> Object_types = {};
+bool sortMenuCooldown = false;
+bool timerSetFlag = 0;
+bool needToRedrawTimer = 0;
+uint64_t totalSecondsTimer = 0;
+enum SortMode {
+  SORT_NAME_ASC = 0,
+  SORT_NAME_DESC,
+  SORT_EXT_ASC,
+  SORT_EXT_DESC
+};
+  const size_t BUFFER_SIZE = 512;
+  uint8_t buffer1[BUFFER_SIZE];
 // карта настроек по адресам: DEUI 0 (1 байт), wifimode 1 (1 байт)...
 class WavePlayer
 {
 private:
   int pwmPin;
   uint16_t volumeInt = 128;
+  bool i2sInitialized = false;
 
 public:
   WavePlayer(int pin, int channel = 0)
@@ -584,26 +625,43 @@ public:
     (void)channel;
   }
 
-  void begin()
-  {
-    i2s_config_t i2s_config = {
-      .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX | I2S_MODE_DAC_BUILT_IN),
-      .sample_rate = 8000,
-      .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
-      .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
-      .communication_format = I2S_COMM_FORMAT_STAND_MSB,
-      .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
-      .dma_buf_count = 8,
-      .dma_buf_len = 256,
-      .use_apll = false,
-      .tx_desc_auto_clear = true,
-      .fixed_mclk = 0
-    };
-    i2s_driver_install(I2S_NUM_0, &i2s_config, 0, NULL);
-    i2s_set_pin(I2S_NUM_0, NULL);
-    i2s_set_dac_mode(I2S_DAC_CHANNEL_LEFT_EN);
-    i2s_zero_dma_buffer(I2S_NUM_0);
+
+void begin()
+{
+  if (i2sInitialized) return;
+  i2s_config_t i2s_config = {
+    .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX | I2S_MODE_DAC_BUILT_IN),
+    .sample_rate = 8000,
+    .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
+    .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
+    .communication_format = I2S_COMM_FORMAT_STAND_MSB,
+    .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
+    .dma_buf_count = 8,
+    .dma_buf_len = 256,
+    .use_apll = false,
+    .tx_desc_auto_clear = true,
+    .fixed_mclk = 0
+  };
+  esp_err_t err = i2s_driver_install(I2S_NUM_0, &i2s_config, 0, NULL);
+  if (err != ESP_OK) {
+    return;
   }
+  i2sInitialized = true;
+  i2s_set_pin(I2S_NUM_0, NULL);
+  i2s_set_dac_mode(I2S_DAC_CHANNEL_LEFT_EN);
+  i2s_zero_dma_buffer(I2S_NUM_0);
+}
+
+void detach()
+{
+  if (!i2sInitialized) return;
+  i2s_zero_dma_buffer(I2S_NUM_0);
+  i2s_stop(I2S_NUM_0);
+  i2s_set_dac_mode(I2S_DAC_CHANNEL_DISABLE);
+  i2s_driver_uninstall(I2S_NUM_0);
+  i2sInitialized = false;
+}
+
 
   void setVolume(float v)
   {
@@ -616,7 +674,7 @@ public:
   }
   bool playWAV(const char *filename)
   {
-    File file = SD.open(filename);
+    File file = SD.open(filename, FILE_READ);
     if (!file) {return false; WAVPLAYNOW = false;}
     uint8_t hdr[12];
     if (file.read(hdr, 12) != 12 || memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0)
@@ -676,9 +734,7 @@ public:
     uint32_t totalFrames = dataSize / bytesPerSample;
     totalTimeAudio = (uint32_t)((uint64_t)totalFrames * 1000UL / sampleRate);
 
-    const size_t BUF_FRAMES = 256;
-    uint8_t raw[BUF_FRAMES * 4];
-    int16_t out[BUF_FRAMES];
+
 
     uint32_t framesLeft = totalFrames;
     uint32_t frameCounter = 0;
@@ -743,7 +799,7 @@ public:
           file.seek(dataStartPos);
           framesLeft = totalFrames;
           frameCounter = 0;
-          i2s_zero_dma_buffer(I2S_NUM_0); // сброс DMA-буфера, чтобы не было щелчка от старых сэмплов
+          i2s_zero_dma_buffer(I2S_NUM_0);
           flag5 = 0;
         }
         while (pauserequest) {
@@ -755,20 +811,20 @@ public:
     i2s_zero_dma_buffer(I2S_NUM_0);
     file.close();
     WAVPLAYNOW = false;
-    exitrequest = 1;        // трек доигран естественно — не зацикливаем, выходим как по кнопке "Exit"
-    ESPAV_justEntered = true; // см. пункт 3 — сразу готовим guard к следующему открытию
+    exitrequest = 1;
+    ESPAV_justEntered = true;
     return true;
   }
 };
 WavePlayer sound(26, 0);
-
 void ESPAV(String path) {
   joystick();
   if (ESPAV_justEntered) {
     if (pressnow == 0) {
-      ESPAV_justEntered = false; // кнопку отпустили — теперь можно обрабатывать нажатия
+      ESPAV_justEntered = false;
     }
   }
+
   static String filename;
   static uint32_t animTimer;
   static int currentanimX = 4;
@@ -781,19 +837,25 @@ void ESPAV(String path) {
   static bool playState = false;
   static float volume = 0;
   static int verticalSelector = 1;
+
   if (volume < 0) {
     volume = 0;
   }
+
   if (volume > 100) {
     volume = 100;
   }
+
   if (!WAVPLAYNOW) {
     WAVPLAYNOW = true;
     playState = true;
+    sound.begin();
     sound.playWAV(path.c_str());
   }
+
   duration = String(totalTimeAudio / 60000UL) + ":" + (((totalTimeAudio / 1000UL) % 60) < 10 ? "0" : "") + String((totalTimeAudio / 1000UL) % 60);
   position = String(currentTimeAudio / 60000UL) + ":" + (((currentTimeAudio / 1000UL) % 60) < 10 ? "0" : "") + String((currentTimeAudio / 1000UL) % 60);
+
   if (!flag3) {
     File file = SD.open(path);
     filename = file.name();
@@ -809,6 +871,7 @@ void ESPAV(String path) {
     needToRedrawFilename = 1;
     currentanimX -= 1;
   }
+
   if (needToRedrawFilename) {
     if (currentanimX > maxnegativeX) {
       tft.fillRect(2, 6, 128, 7, TFT_WHITE);
@@ -824,6 +887,7 @@ void ESPAV(String path) {
       needToRedrawFilename = false;
     }
   }
+
   if (!flag1) {
     repairColor = 0x57ef;
     tft.fillRectVGradient(0, 0, TFT_HEIGHT, 20, TFT_BLACK, 0x57ef);
@@ -833,19 +897,15 @@ void ESPAV(String path) {
     flag1 = !flag1;
   }
   if (!flag2) {
-    //main panel
     tft.fillRoundRect(15, 60, TFT_HEIGHT - 30, 30, 7, TFT_WHITE);
     tft.drawRect(17, 75, TFT_HEIGHT - 34, 4, TFT_BLACK);
-    //filename
     tft.fillRoundRect(2, 4, 156, 11, 5, TFT_WHITE);
-    //bottom buttons
     tft.fillRoundRect(15, 94, 25, 20, 5, (activeElement == 1) ? TFT_GREEN : TFT_WHITE);
     tft.fillRoundRect(70, 94, 25, 20, 5, (activeElement == 2) ? TFT_GREEN : TFT_WHITE);
     tft.fillRoundRect(120, 94, 25, 20, 5, (activeElement == 3) ? TFT_GREEN : TFT_WHITE);
     flag2 = !flag2;
   }
   if (!flag7) {
-    //sound panel
     tft.fillRoundRect(15, 20, 98, 25, 8, TFT_WHITE);
     if ((int)volume > 0 && (int)volume < 35) {
       drawJpeg("/ESP_EPTD/EPTD_ICONS/ESPAV/low_sound_white.jpg", 17, 23);
@@ -963,6 +1023,7 @@ void ESPAV(String path) {
             flag6 = 0;
             activeElement = 2;
             ESPAV_justEntered = true;
+            sound.detach();
             return;
           break;
         }
@@ -976,7 +1037,6 @@ void ESPAV(String path) {
   //Serial.println("lastmillis: " + String(lastmillis));
   //Serial.println("volume: " + String((int)volume));
 }
-
 String getIRFilename()
 {
   String filename = "/ESP_EPTD/EPTD_IR/IR_";
@@ -986,8 +1046,6 @@ String getIRFilename()
   filename += ".ir";
   return filename;
 }
-uint8_t IRBUFFER[512];
-uint64_t lastMicros = 0;
 void transmitIRFile(String path)
 {
   File irFile = SD.open(path, FILE_READ);
@@ -1000,7 +1058,7 @@ void transmitIRFile(String path)
   const uint8_t IR_CARRIER_CHANNEL = 2;
   const uint32_t IR_CARRIER_FREQ = 38000;
   const uint8_t IR_CARRIER_RES = 8;
-  const uint8_t IR_DUTY = 85; // подстраивать при тестах
+  const uint8_t IR_DUTY = 85;
 
   ledcSetup(IR_CARRIER_CHANNEL, IR_CARRIER_FREQ, IR_CARRIER_RES);
   ledcAttachPin(IKtransmitter, IR_CARRIER_CHANNEL);
@@ -1036,7 +1094,7 @@ void RecordIR()
   repairColor = TFT_DARKCYAN;
   tft.fillScreen(TFT_DARKCYAN);
   bool prepare = 1;
-  int TimeOfRecord = 5; // seconds
+  int TimeOfRecord = 5;
   while (prepare)
   {
     lengthOfString[1] = String(TimeOfRecord).length() + 4;
@@ -1208,7 +1266,7 @@ void IRfunc()
         flag13 = 0;
         break;
 
-      case 1: // Load
+      case 1:
       {
         String filePath = selectFileWithExtension(".ir", "Select IR signal");
         if (filePath != "")
@@ -1237,6 +1295,18 @@ void eepromsetup()
 {
   byte deuiValue = EEPROM.read(0);
   byte wifiValue = EEPROM.read(1);
+  uint8_t counter = 0;
+  for (int i = 2; i < 38; i++) {
+  WIFICRED += String(char(EEPROM.readChar(i)));
+  if (char(EEPROM.readChar(i)) == '|') {
+    counter++;
+  }
+  if(counter == 2) {
+    break;
+  }
+  }
+  Serial.println("wifi creds: " + WIFICRED);
+  credsParser(WIFICRED);
   if (deuiValue == 0 || deuiValue == 1)
   {
     DEUI = deuiValue;
@@ -1257,10 +1327,13 @@ void eepromsetup()
   }
   EEPROM.commit();
 }
+//новые данные для EEPROM: SSID и пароль WIFI. размер 36 байт: 18 байт на название сети и 18 на пароль
 void eepromseve()
 {
   EEPROM.write(0, DEUI);
   EEPROM.write(1, wifimode);
+
+  EEPROM.writeString(2, WIFICRED);
   EEPROM.commit();
 }
 float mapFloat(float x, float in_min, float in_max, float out_min, float out_max)
@@ -1303,7 +1376,6 @@ void drawString(int16_t x, int16_t y, const String &str, uint16_t color, uint16_
   tft.setCursor(x, y);
   tft.print(str);
 }
-
 int preloader()
 {
   pinMode(TFT_CS, OUTPUT);
@@ -1348,7 +1420,7 @@ int preloader()
   tft.fillRect(127, 114, 32, 13, TFT_BLACK);
   drawString(128, 115, "0x40", WHITE, BLACK);
   sd_spi.begin(18, 19, 23, 5);
-  if (!SD.begin(SDcs, sd_spi))
+  if (!SD.begin(SDcs, sd_spi, 20000000))
   {
     tft.fillScreen(TFT_RED);
     tft.fillRect(30, 40, TFT_HEIGHT - 60, TFT_WIDTH - 80, BLACK);
@@ -1403,14 +1475,80 @@ int preloader()
   tft.fillRect(127, 114, 32, 13, TFT_BLACK);
   drawString(128, 115, "0x80", WHITE, BLACK);
   delay(50);
-  sound.begin();
+  //sound.begin();
   delay(100);
+  drawString(128, 115, "0x90", WHITE, BLACK);
+  delay(50);
+  //lua_State *L = luaL_newstate();
+ // if (L == nullptr) {
+  //  drawString(10, 109, "LUA VM: error", WHITE, BLACK);
+   // delay(4000);
+  //} else {
+    //drawString(10, 109, "LUA VM: OK", TFT_GREEN, BLACK);
+ // }
+  delay(50);
+  drawString(128, 115, "0x91", WHITE, BLACK);
+  delay(50);
+  //luaL_openlibs(L);
+  delay(50);
+  drawString(128, 115, "0x92", WHITE, BLACK);
   tft.fillRect(127, 114, 32, 13, TFT_BLACK);
   drawString(128, 115, "WW", GREEN, BLACK);
   delay(1500);
   return 0;
 }
+/*void testLuaApp()
+{
+    AppManifest manifest;
 
+    String error;
+
+    if (!KLSParser::parse(
+            "/apps/test/test.kls",
+            manifest,
+            error))
+    {
+        Serial.println(
+            "KLS ERROR: " + error
+        );
+
+        return;
+    }
+
+    Serial.println(
+        "KLS loaded: " +
+        manifest.name
+    );
+
+    LuaApp app;
+
+    if (!app.init(manifest))
+    {
+        Serial.println(
+            "LuaApp initialization failed"
+        );
+
+        return;
+    }
+
+    app.run();
+
+    app.exit();
+}
+    */
+void startSDServer() {
+  static bool isRegistered = 0;
+  if (!isRegistered) {
+  server.on("/", handleRoot);
+  server.on("/list", handleList);
+  server.on("/download", handleDownload);
+  server.on("/delete", handleDelete);
+  server.on("/createfolder", handleCreateFolder);
+  server.on("/upload", HTTP_POST, []() { server.send(200, "text/plain", "OK"); }, handleUpload);
+  isRegistered = 1;
+  }
+  server.begin();
+}
 void setup()
 {
   Serial.begin(9600);
@@ -1421,24 +1559,323 @@ void setup()
   }
   now = rtc.now();
   setSystemTime(now.year(), now.month(), now.day(), now.hour(), now.minute(), now.second());
+  //testLuaApp();
   WiFi.begin(ssid, password);
   int attempts = 0;
   while (WiFi.status() != WL_CONNECTED && attempts < 40)
   {
     attempts++;
   }
-  server.on("/", handleRoot);
-  server.on("/list", handleList);
-  server.on("/download", handleDownload);
-  server.on("/delete", handleDelete);
-  server.on("/createfolder", handleCreateFolder);
-  server.on("/upload", HTTP_POST, []()
-            { server.send(200, "text/plain", "OK"); }, handleUpload);
-  server.on("/upload", HTTP_POST, []()
-            { server.send(200, "text/plain", "OK"); }, handleUpload);
-  server.begin();
+  startSDServer();
 }
-
+void credsParser(String RAWstr) {
+  ssid = RAWstr.substring(0, RAWstr.indexOf("|"));
+  password = RAWstr.substring(RAWstr.indexOf("|") + 1, RAWstr.lastIndexOf("|"));
+  WIFICRED = ssid + "|" + password + "|";
+}
+void WIFIsettings() {
+    if (listnow < 0) {listnow = 0;}
+    if (listnow > 5) {listnow = 5;}
+    if (listnow == 5) {exitflag = 1;} else {exitflag = 0;}
+    if (!flag1) {
+      repairColor = TFT_DARKCYAN;
+      tft.fillScreen(TFT_DARKCYAN);
+      drawBoards();
+      flag1 = !flag1;
+    }
+    if (!flag2) {
+      lengthOfString[0] = 9;
+      lengthOfString[1] = 22;
+      lengthOfString[2] = 17;
+      lengthOfString[3] = 15;
+      lengthOfString[4] = 21;
+      drawSelector();
+      drawString(120, 13, "WIFI", BLACK, WHITE);
+      drawString(13, 13, "Reconnect", BLACK, BACKGROUND_COLOR);
+      drawString(13, 24, "Import CREDS from file", BLACK, BACKGROUND_COLOR);
+      drawString(13, 35, "Enter manually...", BLACK, BACKGROUND_COLOR);
+      drawString(13, 46, "Network scanner", BLACK, BACKGROUND_COLOR);
+      drawString(13, 57, "Connector information", BLACK, BACKGROUND_COLOR);
+      drawString(13, 68, "Actual SSID:", BLACK, BACKGROUND_COLOR);
+      if (ssid.indexOf("-1") == -1) {
+      drawString(13, 79, ssid, BLACK, BACKGROUND_COLOR);
+      }
+      drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
+      flag2 = !flag2;
+    }
+    if (listnow != listBefore)
+  {
+    flag2 = 0;
+    listBefore = listnow;
+  }
+  if (flagpress == 0 && millis() - lastpresstimer1 > 500)
+  {
+    lastpresstimer1 = millis();
+    if (pressnow == 1) {
+      listnow--;
+    }
+    if (pressnow == 5) {
+      listnow++;
+    }
+    if (pressnow == 3) {
+    if (listnow == 0) {
+      if (ssid == "" || password == "") {
+        Dialog_message("Error", "Credential is empty", 0);
+        ZeroFlags();
+        WIFIsettings();
+      }
+      tft.fillScreen(TFT_WHITE);
+      drawBoards();
+      tft.setTextSize(2);
+      drawString(8, 40, "Connecting...", BLACK);
+      WiFi.disconnect();
+      WiFi.begin(ssid, password);
+      uint32_t startconnecting = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - startconnecting < 5000) {
+        esp_task_wdt_reset();
+      }
+      if (millis() - startconnecting > 5000) {
+        tft.fillScreen(TFT_RED);
+        drawBoards();
+        drawString(13, 40, "Connect FAILED!", BLACK);
+        tft.setTextSize(1);
+        ZeroFlags();
+        delay(1500);
+      }
+      if (WiFi.status() == WL_CONNECTED) {
+        tft.fillScreen(TFT_GREEN);
+        drawBoards();
+        drawString(13, 40, "CONNECTED!", BLACK);
+        tft.setTextSize(1);
+        ZeroFlags();
+        delay(1000);
+      }
+    }
+    if (listnow == 1) {
+      File wificredsfile = SD.open("/wificreds.txt", FILE_READ);
+      String rawstr = "";
+      while(wificredsfile.available()) {
+        rawstr += wificredsfile.read();
+      }
+      if (rawstr.indexOf("|") == -1 || rawstr.length() < 9) {
+        Dialog_message("Invalid credential!", "The credentials do not contain the ' | ' separator or are too short.", 0);
+        exitFunc();
+        selectorfunc = 21;
+        WIFIsettings();
+      } else {
+        credsParser(rawstr);
+        Dialog_message("Success!", "Network credentials have been entered; click the 'Reconnect' button.", 0);
+        ZeroFlags();
+        WIFIsettings();
+      }
+    }
+    if (listnow == 2) {
+      keyboardActive = 1;
+      flag33 = false;
+      ssid = keyboard("enter ssid");
+      delay(500);
+      opros();
+      flag33 = false;
+      keyboardActive = 1;
+      password = keyboard("enter pass");
+      WIFICRED = ssid + "|" + password + "|";
+      eepromseve();
+      Dialog_message("Success!", "Network credentials have been entered; click the 'Reconnect' button.", 0);
+      ZeroFlags();
+      WIFIsettings();
+    }
+    if (listnow == 3) {
+      exitrequest = 0;
+      while (!exitrequest) {
+        static int Ycursor = 0;
+        opros();
+        static uint8_t page = 0;
+        if (!flag8) {
+          tft.fillScreen(tft.color24to16(0x1C1C1E));
+          tft.setTextColor(tft.color24to16(0xC6FF00));
+          tft.fillRoundRect(0, 0, TFT_HEIGHT, 11, 5, tft.color24to16(0x1C1C1E));
+          tft.drawCentreString("NeTwOrK ScAnNeR", 80, 2, 1);
+          flag8 = !flag8;
+        }
+        if (!flag9) {
+          WiFi.disconnect();
+          WiFi.mode(WIFI_STA);
+          WiFi.scanNetworks(true);
+          drawString(13, 20, "Scanning...", tft.color24to16(0xC6FF00), tft.color24to16(0x1C1C1E));
+          uint32_t timer = millis();
+          tft.fillRect(13, 32, TFT_HEIGHT - 26, 18, BACKGROUND_COLOR);
+          int x = 15;
+          while(WiFi.scanComplete() < 1) {
+            if (millis() - timer > 30) {
+              timer = millis();
+              if (x + 25 >= 130) {
+                tft.fillRect(x, 34, 25, 14, BACKGROUND_COLOR);
+                x = 15;
+              }
+              tft.fillRect(x, 34, 15, 14, BACKGROUND_COLOR);
+              x += 5;
+              tft.fillRect(x, 34, 15, 14, tft.color24to16(0xC6FF00));
+            }
+          }
+          flag9 = !flag9;
+        }
+        joystick();
+        static uint8_t totalpages = 0;
+        if (!flag35 && WiFi.scanComplete() % 8 != 0) {
+          totalpages = WiFi.scanComplete() / 8;
+          flag35 = !flag35;
+          totalpages++;
+        } else if (!flag35) {
+          flag35 = !flag35;
+          totalpages = WiFi.scanComplete() / 8;
+        }
+        if (!flag14) {
+          flag14 = !flag14;
+          tft.fillScreen(tft.color24to16(0xC6FF00));
+          tft.fillRoundRect(0, 0, TFT_HEIGHT, 11, 5, tft.color24to16(0x1C1C1E));
+          tft.setTextColor(tft.color24to16(0x1C1C1E));
+          tft.setTextColor(tft.color24to16(0xC6FF00));
+          tft.drawCentreString("NeTwOrK ScAnNeR", 80, 2, 1);
+          for (int j = 0; j < 8; j++) {
+            tft.drawRect(11, 11 + (13 * j), TFT_HEIGHT - 22, 13, tft.color24to16(0x1C1C1E));
+          }
+          Serial.println("total wi-fi networks:" + String(WiFi.scanComplete()));
+          Serial.println("total pages: " + String(totalpages));
+          }
+          if (!flag10) {
+            for (int i = 0 + (8 * page); i < 8 + (8 * page); i++) {
+              Serial.println("page number: " + String(page));
+              drawString(13, 13 + (13 * (i % 8)), WiFi.SSID(i), tft.color24to16(0x1C1C1E));
+            }
+              flag10 = !flag10;
+            }
+            if (!flag11) {
+              tft.fillRect(0, 13, 10, 100, tft.color24to16(0xC6FF00));
+              tft.fillCircle(6, 16 + (13 * Ycursor), 3, tft.color24to16(0x1C1C1E));
+              flag11 = !flag11;
+            }
+            if (millis() - lastpresstimer1 > 200) {
+              lastpresstimer1 = millis();
+              if (pressnow == 5) {
+                if (Ycursor != 7) {
+                Ycursor++;
+                flag11 = 0;
+                } else {
+                  if ((page + 1) <= (totalpages - 1)) {
+                    page++;
+                    flag8 = 0;
+                    flag10 = 0;
+                    flag11 = 0;
+                    flag14 = 0;
+                    Ycursor = 0;
+                  }
+                }
+              }
+              if (pressnow == 1) {
+                if (Ycursor != 0) {
+                Ycursor--;
+                flag11 = 0;
+                } else {
+                  if (page != 0) {
+                    page--;
+                    flag8 = 0;
+                    flag10 = 0;
+                    flag11 = 0;
+                    flag14 = 0;
+                    Ycursor = 7;
+                  }
+                }
+              }
+              if (pressnow == 4) {
+                while (pressnow != 2) {
+                  joystick();
+                  if (!flag15) {
+                    tft.fillRect(10, 10, TFT_HEIGHT - 20, 13, tft.color24to16(0xC6FF00));
+                    tft.drawRect(9, 9, TFT_HEIGHT - 18, 15, TFT_BLACK);
+                    tft.fillRect(10, 24, TFT_HEIGHT - 20, TFT_WIDTH - 44, tft.color24to16(0x1C1C1E));
+                    tft.drawRect(9, 24, TFT_HEIGHT - 18, 95, TFT_BLACK);
+                    tft.drawCentreString(WiFi.SSID(Ycursor + (8 * page)), 80, 12, 1);
+                    drawString(13, 26, "SSID: " + WiFi.SSID(Ycursor + (8 * page)), tft.color24to16(0xC6FF00));
+                    drawString(13, 37, "BSSID: " + WiFi.BSSIDstr(Ycursor + (8 * page)), tft.color24to16(0xC6FF00));
+                    drawString(13, 48, "RSSI: " + String(WiFi.RSSI(Ycursor + (8 * page))) + "dBm", tft.color24to16(0xC6FF00));
+                    drawString(13, 59, "Channel: " + String(WiFi.channel(Ycursor + (8 * page))), tft.color24to16(0xC6FF00));
+                    drawString(13, 70, "Sec. lvl: " + String((WiFi.encryptionType(Ycursor + (8 * page)) == 0) ? "OPEN" :
+                                                      (WiFi.encryptionType(Ycursor + (8 * page)) == 1) ? "WEP" :
+                                                      (WiFi.encryptionType(Ycursor + (8 * page)) == 2) ? "WPA_PSK" :
+                                                      (WiFi.encryptionType(Ycursor + (8 * page)) == 3) ? "WPA2_PSK" :
+                                                      (WiFi.encryptionType(Ycursor + (8 * page)) == 4) ? "WPA_WPA2_PSK" :
+                                                      (WiFi.encryptionType(Ycursor + (8 * page)) == 5) ? "EAP" :
+                                                      (WiFi.encryptionType(Ycursor + (8 * page)) == 6) ? "WPA3_PSK" :
+                                                      (WiFi.encryptionType(Ycursor + (8 * page)) == 7) ? "WPA2_WPA3_PSK" :
+                                                      (WiFi.encryptionType(Ycursor + (8 * page)) == 8) ? "WAPI" :
+                                                      (WiFi.encryptionType(Ycursor + (8 * page)) == 9) ? "WPA3_ENT_192" : "UNKNOWN"), tft.color24to16(0xC6FF00));
+                    flag15 = !flag15;
+                  }
+                }
+                lastpresstimer1 = millis();
+                flag8 = 0;
+                flag10 = 0;
+                flag11 = 0;
+                flag14 = 0;
+                flag15 = 0;
+              }
+              if (pressnow == 2) {
+                exitrequest = 1;
+                ZeroFlags();
+              }
+              if (pressnow == 3) {
+                String ssid = WiFi.SSID(Ycursor + (8 * page));
+                keyboardActive = 1;
+                String password = keyboard("enter password");
+                WIFICRED = ssid + "|" + password + "|";
+                eepromseve();
+                exitrequest = 1;
+                break;
+              }
+            }
+          }
+        }
+        if (listnow == 4) {
+          exitrequest = 0;
+          while (!exitrequest) {
+            opros();
+            if (!flag8) {
+          tft.fillScreen(tft.color24to16(0x606C38));
+          tft.fillRoundRect(0, 0, TFT_HEIGHT, 11, 5, tft.color24to16(0xFEFAE0));
+          tft.setTextColor(tft.color24to16(0x606C38));
+          tft.drawCentreString("CoNnEcToR InFoRmAtIoN", 80, 2, 1);
+          flag8 = !flag8;
+            }
+            if (WiFi.status() != WL_CONNECTED) {
+              Dialog_message("connection is missing", "The connection data is missing or the data is incorrect", 0);
+              exitrequest = 1;
+              ZeroFlags();
+            } else {
+              if (!flag9) {
+              drawString(10, 13, "SSID: " + WiFi.SSID(), tft.color24to16(0xFEFAE0));
+              drawString(10, 24, "BSSID: " + WiFi.BSSIDstr(), tft.color24to16(0xFEFAE0));
+              drawString(10, 35, "password: " + password, tft.color24to16(0xFEFAE0));
+              drawString(10, 46, "my MAC: " + WiFi.macAddress(), tft.color24to16(0xFEFAE0));
+              drawString(10, 57, "local IP: " + WiFi.localIP().toString(), tft.color24to16(0xFEFAE0));
+              drawString(10, 68, "GatewayIP: " + WiFi.gatewayIP().toString(), tft.color24to16(0xFEFAE0));
+              drawString(10, 79, "subnetMask: " + WiFi.subnetMask().toString(), tft.color24to16(0xFEFAE0));
+              drawString(10, 90, "DNS: " + WiFi.dnsIP().toString(), tft.color24to16(0xFEFAE0));
+              flag9 = !flag9;
+            }
+              if (millis() - lastpresstimer1 > 500 && pressnow == 2) {
+                exitrequest = 1;
+                ZeroFlags();
+              }
+            }
+          }
+        }
+      }
+    }
+    if (exitflag == 1 && flagpress == 0)
+  {
+    exitFunc();
+  }
+}
 void setSystemTime(int year, int month, int day, int hour, int minute, int second)
 {
   struct tm tm;
@@ -1482,12 +1919,12 @@ void basedDEUI()
   {
     lengthOfString[0] = 9;
     lengthOfString[1] = 8;
-    lengthOfString[2] = 12;
+    lengthOfString[2] = 6;
     drawSelector();
     drawString(120, 13, "Main", BLACK, BACKGROUND_COLOR);
     drawString(13, 13, "Functions", BLACK, BACKGROUND_COLOR);
     drawString(13, 24, "Settings", BLACK, BACKGROUND_COLOR);
-    drawString(13, 35, "File manager", BLACK, BACKGROUND_COLOR);
+    drawString(13, 35, "K-File", BLACK, BACKGROUND_COLOR);
     tft.fillRect(13, 101, 70, 10, 0xF3EC);
     tft.drawRect(13, 101, 39, 11, 0xFFFF);
     drawString(18, 103, formatTime(now.hour(), now.minute()), WHITE, 0xF3EC);
@@ -1508,35 +1945,94 @@ void ksenoDEUI()
     {
       tft.fillRoundRect(15, 30, 60, 14, 5, TFT_GREEN);
       tft.fillRoundRect(15, 50, 60, 14, 5, TFT_DARKGREY);
-      tft.fillRoundRect(15, 70, 80, 14, 5, TFT_DARKGREY);
+      tft.fillRoundRect(15, 70, 44, 14, 5, TFT_DARKGREY);
     }
     if (listnow == 1)
     {
       tft.fillRoundRect(15, 30, 60, 14, 5, TFT_DARKGREY);
       tft.fillRoundRect(15, 50, 60, 14, 5, TFT_GREEN);
-      tft.fillRoundRect(15, 70, 80, 14, 5, TFT_DARKGREY);
+      tft.fillRoundRect(15, 70, 44, 14, 5, TFT_DARKGREY);
     }
     if (listnow == 2)
     {
       tft.fillRoundRect(15, 30, 60, 14, 5, TFT_DARKGREY);
       tft.fillRoundRect(15, 50, 60, 14, 5, TFT_DARKGREY);
-      tft.fillRoundRect(15, 70, 80, 14, 5, TFT_GREEN);
+      tft.fillRoundRect(15, 70, 44, 14, 5, TFT_GREEN);
     }
     drawString(17, 32, "Functions", BLACK);
     drawString(17, 52, "Settings", BLACK);
-    drawString(17, 72, "File Manager", BLACK);
+    drawString(17, 72, "K-File", BLACK);
     drawString(15, 5, String(now.day()) + String(months[now.month() - 1]), BLACK);
     drawString(52, 5, formatTime(now.hour(), now.minute()) + " " + String(daysOfTheWeek[now.dayOfTheWeek()]), BLACK);
     int ostatok = (int)mapFloat(batteryVoltage, 3.500, 4.200, 0, 18);
     int ostatokPercents = mapFloat(batteryVoltage, 3.500, 4.200, 0, 100);
-    tft.fillRectHGradient(108, 7, ostatok, 5, TFT_RED, TFT_GREEN);
+    tft.fillRectHGradient(108, 7, 18, 5, TFT_RED, TFT_GREEN); //временно вместо 18 убрал ostatok
     tft.drawRect(107, 6, 20, 6, BLACK);
-    drawString(129, 5, String(ostatokPercents) + "%", BLACK);
+    drawString(129, 5, "99%", BLACK); //временно заменил String(ostatokPercents) на 99
+    tft.fillRoundRect(10, 100, 62, 14, 5, TFT_LIGHTGREY);
+    if (WiFi.status() == WL_CONNECTED) {
+      if (WiFi.RSSI() > -60) {
+        drawJpeg("/ESP_EPTD/EPTD_ICONS/wifi/highConnection.jpg", 12, 101);
+      }
+      if (WiFi.RSSI() < -60 && WiFi.RSSI() > -75) {
+        drawJpeg("/ESP_EPTD/EPTD_ICONS/wifi/midConnection.jpg", 12, 101);
+      }
+      if (WiFi.RSSI() < -75) {
+        drawJpeg("/ESP_EPTD/EPTD_ICONS/wifi/lowConnection.jpg", 12, 101);
+      }
+    } else {
+      drawJpeg("/ESP_EPTD/EPTD_ICONS/wifi/noConnection.jpg", 12, 101);
+    }
+    drawString(29, 103, "RSSI" + String(WiFi.RSSI()), TFT_BLACK);
     flag2 = 1;
+  }
+  if (millis() - lastpresstimer1 > 20000) {
+    for (int i = 0; i < 25; i++) {
+      tft.fillRoundRect(15 - (i * 2), 30 + (listnow * 20) - (5 * i), 10 + (i * 10), 11 + (i * 15), 5 + (i * 2), TFT_LIGHTGREY);
+      delay(25);
+    }
+    tft.fillScreen(TFT_BLACK);
+    //60x48
+static int V_x = 2;
+static int V_y = 3;
+static int X = random(0, 160 - 60);
+static int Y = random(0, 128 - 48);
+static uint32_t animtimer = 0;
+while (pressnow == 0) {
+    opros();
+    if (millis() - animtimer > 32) {
+        animtimer = millis();
+        tft.fillRect(X, Y, 60, 48, TFT_BLACK);
+        X += V_x;
+        Y += V_y;
+        if (X + 60 >= 160 && V_x > 0) {
+            X = 160 - 60;
+            V_x = -V_x;
+        }
+        if (X <= 0 && V_x < 0) {
+            X = 0;
+            V_x = -V_x;
+        }
+        if (Y + 48 >= 128 && V_y > 0) {
+            Y = 128 - 48;
+            V_y = -V_y;
+        }
+        if (Y <= 0 && V_y < 0) {
+            Y = 0;
+            V_y = -V_y;
+        }
+
+        drawJpeg("/ESP_EPTD/logo.jpg", X, Y);
+    }
+}
+lastpresstimer1 = millis();
+    flag1 = 0;
+    flag2 = 0;
   }
 }
 void mainmenu()
 {
+  opros();
   if (listnow < 0)
     listnow = 0;
   if (listnow >= 3)
@@ -1557,10 +2053,9 @@ void mainmenu()
   }
   if (millis() - lastpresstimer1 > 1000)
   {
-    if (pressnow == 3 && flagpress == 0)
+    if (pressnow == 3)
     {
-      flagpress = 1;
-      lastpress = millis();
+      lastpresstimer1 = millis();
       if (listnow == 0)
       {
         flag3 = 0;
@@ -1592,10 +2087,10 @@ void clearArrLen()
     lengthOfString[i] = 0;
   }
 }
-void drawBoards()
+void drawBoards(int colorA, int colorB)
 {
-  tft.drawRect(3, 3, TFT_HEIGHT - 6, TFT_WIDTH - 6, BLACK);
-  tft.drawRect(5, 5, TFT_HEIGHT - 11, TFT_WIDTH - 11, WHITE);
+  tft.drawRect(3, 3, TFT_HEIGHT - 6, TFT_WIDTH - 6, tft.color24to16(colorA));
+  tft.drawRect(5, 5, TFT_HEIGHT - 11, TFT_WIDTH - 11, tft.color24to16(colorB));
 }
 void Functions()
 {
@@ -1615,7 +2110,7 @@ void Functions()
   {
     lengthOfString[0] = 9;
     lengthOfString[1] = 12;
-    lengthOfString[2] = 8;
+    lengthOfString[2] = 15;
     lengthOfString[3] = 5;
     lengthOfString[4] = 9;
     lengthOfString[5] = 8;
@@ -1623,7 +2118,7 @@ void Functions()
     drawString(80, 13, "Functions", BLACK, BACKGROUND_COLOR);
     drawString(13, 13, "433 Radio", BLACK, BACKGROUND_COLOR);
     drawString(13, 24, "IR rec/trans", BLACK, BACKGROUND_COLOR);
-    drawString(13, 35, "RFID/NFC", BLACK, BACKGROUND_COLOR);
+    drawString(13, 35, "Timer/Stopwatch", BLACK, BACKGROUND_COLOR);
     drawString(13, 46, "Wi-Fi", BLACK, BACKGROUND_COLOR);
     drawString(13, 57, "BlueTooth", BLACK, BACKGROUND_COLOR);
     drawString(13, 68, "nrf24l01", BLACK, BACKGROUND_COLOR);
@@ -1636,7 +2131,8 @@ void Functions()
     flag4 = 0;
     listBefore = listnow;
   }
-  if (flagpress == 0 && pressnow == 3)
+  if (millis() - lastpresstimer1 > 750) {
+  if (pressnow == 3)
   {
     lastpresstimer1 = millis();
     switch (listnow)
@@ -1652,6 +2148,7 @@ void Functions()
       break;
     case 3:
       selectorfunc = 8;
+      ZeroFlags();
       break;
     case 4:
       selectorfunc = 9;
@@ -1662,6 +2159,7 @@ void Functions()
     }
     listnow = 0;
   }
+}
   if (exitflag == 1 && pressnow == 3 && flagpress == 0)
   {
     exitFunc();
@@ -1760,37 +2258,544 @@ void radio433func()
     flag12 = 0;
   }
 }
-void RFIDfunc()
+void TimerAndStopwatchMenu()
 {
+  if (listnow < 0) {listnow = 0;}
+  if (listnow > 2) {listnow = 2;}
+  if (listnow == 2) {exitflag = 1;} else {exitflag = 0;}
   if (flag14 == 0)
   {
+    repairColor = 0x24BAC0;
     tft.fillScreen(0x24BAC0);
     drawBoards();
-    drawString(135, 13, "", BLACK, BACKGROUND_COLOR);
-    drawString(13, 13, "listening to the broadcast", BLACK, BACKGROUND_COLOR);
-    drawString(13, 24, "Broadcasting", BLACK, BACKGROUND_COLOR);
-    drawString(13, 35, "Record the broadcast on SD card", BLACK, BACKGROUND_COLOR);
+    flag14 = 1;
+  }
+  if (!flag1) {
+    drawSelector();
+    drawString(135, 13, "T/S", BLACK, BACKGROUND_COLOR);
+    drawString(13, 13, "Timer", BLACK, BACKGROUND_COLOR);
+    drawString(13, 24, "Stopwatch", BLACK, BACKGROUND_COLOR);
     drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
-    flag12 = 1;
+    flag1 = 1;
   }
   if (listBefore != listnow)
   {
     listBefore = listnow;
-    flag14 = 0;
+    flag1 = 0;
   }
-  if (exitflag == 1 && pressnow == 3 && flagpress == 0)
+  if (millis() - lastpresstimer1 > 500) {
+    if (pressnow == 3) {
+    lastpresstimer1 = millis();
+    if (listnow == 0) {
+      selectorfunc = 22;
+      ZeroFlags();
+      clearArrLen();
+    }
+    if (listnow == 1) {
+      selectorfunc = 23;
+      ZeroFlags();
+      clearArrLen();
+    }
+    }
+  }
+  if (exitflag == 1 && pressnow == 3)
   {
     exitFunc();
-    flag14 = 0;
   }
 }
+uint32_t maxHostsInNetwork() {
+  uint8_t cidr = WiFi.subnetCIDR();
+
+  if (cidr >= 31) return 0;
+
+  return (1ULL << (32 - cidr)) - 2;
+}
+String OPS_path = "";
+String getcustomdoc() {
+  String html = "";
+    File file = SD.open(OPS_path);
+  while(file.available()) {
+    html += file.readString();
+  }
+  file.close();
+  return html;
+}
+void OnepageHandler() {
+  OPWD.send(200, "text/html;charset=utf-8", getcustomdoc());
+}
+static bool OPS_FLAG = 0;
 void Wififunc()
 {
-  // Заглушка для функции Wi-Fi
-}
+  opros();
+      if (listnow < 0) {listnow = 0;}
+    if (listnow > 4) {listnow = 4;}
+    if (listnow == 4) {exitflag = 1;} else {exitflag = 0;}
+  if (!flag1) {
+    flag1 = !flag1;
+    lengthOfString[0] = 12;
+    lengthOfString[1] = 14;
+    lengthOfString[2] = 15;
+    lengthOfString[3] = 7;
+    repairColor = tft.color24to16(0x4CC9F0);
+    if ((WiFi.status() != WL_CONNECTED)) {
+      Dialog_message("No connection", "Go to the Settings -> WiFi tab to connect to a Wi-Fi network.", 0);
+      exitFunc();
+      return;
+    }
+  }
+    if (!flag2) {
+      tft.fillScreen(tft.color24to16(0x4CC9F0));
+      drawBoards(tft.color24to16(0x7209B7), TFT_BLACK);
+      flag2 = !flag2;
+    }
+    if (!flag3) {
+      flag3 = !flag3;
+      drawSelector();
+      drawString(13, 13, "Pinger Pinky", tft.color24to16(0x4CC9F0), tft.color24to16(0x7209B7));
+      drawString(100, 13, "WiFi funcs", tft.color24to16(0x7209B7), 0xFFFF);
+      drawString(13, 24, "HTTP Requester", tft.color24to16(0x4CC9F0), tft.color24to16(0x7209B7));
+      drawString(13, 35, "One-Page WebDoc", tft.color24to16(0x4CC9F0), tft.color24to16(0x7209B7));
+      drawString(13, 46, "ScanLAN", tft.color24to16(0x4CC9F0), tft.color24to16(0x7209B7));
+      drawString(13, 112, "exit", tft.color24to16(0x4CC9F0), tft.color24to16(0x7209B7));
+    }
+    if (listBefore != listnow) {
+    listBefore = listnow;
+    flag3 = 0;
+    }
+  if (millis() - lastpresstimer1 > 500) {
+    lastpresstimer1 = millis();
+    if (pressnow == 3) {
+      if (listnow == 0) {
+        exitrequest = 0;
+        listnow = 0;
+        while (!exitrequest) {
+          opros();
+          if (listnow < 0) {listnow = 0;}
+          if (listnow > 3) {listnow = 0;}
+          if (listnow == 3) {exitflag = 1;} else {exitflag = 0;}
+          static int avgTime = 0;
+          static int minTime = 100000;
+          static int maxTime = 0;
+          static int LostPack = 0;
+          static int PacketLoss = 0;
+          static String hostOrIP = "";
+          static int NumOfPack = 3;
+          static String visableHostOrIP = "";
+          static int countOfSuccess = 0;
+          if (!flag6) {
+            if (hostOrIP.length() > 18) {
+              visableHostOrIP = hostOrIP.substring(0, 18);
+            } else {
+              visableHostOrIP = hostOrIP;
+            }
+            if (NumOfPack > 255) {
+              NumOfPack = 255;
+            } else if (NumOfPack < 1) {
+              NumOfPack = 1;
+            }
+          }
+          if (!flag4) {
+            tft.fillScreen(tft.color24to16(0xffafcc)); //розовый
+            //tft.color24to16(0x023e8a); кобальт (синий)
+            tft.fillRectVGradient(2, 2, TFT_HEIGHT - 4, 13, tft.color24to16(0x0b0f2a), tft.color24to16(0xff00ab));
+            tft.drawCentreString("Pinger Pinky", 80, 4, 1);
+            flag7 = 1;
+            flag4 = !flag4;
+          }
+          if (!flag5) {
+            drawString(13, 18, "Host/ip", TFT_BLACK);
+            drawString(13, 29, "Number of packages", TFT_BLACK);
+            tft.fillRect(59, 18, 97, 11, (listnow == 0) ? TFT_GREEN : TFT_LIGHTGREY);
+            tft.drawRect(59, 18, 97, 11, TFT_BLACK);
+            drawString(61, 20, visableHostOrIP, tft.color24to16(0x023e8a));
+            tft.fillRect(122, 29, 21, 11, (listnow == 1) ? TFT_GREEN : TFT_LIGHTGREY);
+            tft.drawRect(122, 29, 21, 11, TFT_BLACK);
+            drawString(124, 31, String(NumOfPack), tft.color24to16(0x023e8a));
+            tft.fillRect(11, 40, 27, 11, (listnow == 2) ? TFT_GREEN : TFT_LIGHTGREY);
+            drawString(13, 42, "Ping", tft.color24to16(0x023e8a));
+            drawString(13, 112, "Exit", (listnow == 3) ? TFT_GREEN : BACKGROUND_COLOR);
+            flag5 = !flag5;
+          }
+          if (!flag7) {
+            drawString(13, 50, "Results of pinging:", TFT_BLACK, tft.color24to16(0xffafcc));
+            drawString(13, 61, "min " + String(minTime) + " / avg " + String(avgTime) + " / max " + String(maxTime), TFT_BLACK, tft.color24to16(0xffafcc));
+            drawString(13, 72, "Was delivered: " + String(countOfSuccess) + "/" + String(NumOfPack), TFT_BLACK, tft.color24to16(0xffafcc));
+            drawString(13, 83, "Packet loss: " + String(PacketLoss) + "%", TFT_BLACK, tft.color24to16(0xffafcc));
+            flag7 = 1;
+          }
+          if (listnow != listBefore) {
+            listBefore = listnow;
+            flag5 = 0;
+          }
+          if (millis() - lastpresstimer1 > 500) {
+            lastpresstimer1 = millis();
+            if (pressnow == 3) {
+              if (listnow == 0) {
+                keyboardActive = 1;
+                hostOrIP = keyboard("www.google.com/1.2.3.4", hostOrIP);
+                flag6 = 0;
+                flag5 = 0;
+                flag4 = 0;
+              }
+              if (listnow == 1) {
+                keyboardActive = 1;
+                NumOfPack = keyboard("default: 3").toInt();
+                flag6 = 0;
+                flag5 = 0;
+                flag4 = 0;
+              }
+              if (listnow == 2) {
+                avgTime = 0;
+                minTime = 100000;
+                maxTime = 0;
+                LostPack = 0;
+                PacketLoss = 0;
+                countOfSuccess = 0;
+                if (hostOrIP != "") {
+                  int count = 0;
+                  bool isIP = 1;
+                  for (int i = 0; i < hostOrIP.length(); i++) {
+                    if (hostOrIP[i] == '.') {count++;}
+                    if (!isdigit(hostOrIP[i]) && hostOrIP[i] != '.') {isIP = 0; break;}
+                    if (hostOrIP[i] == '.' && count == 2) {hostOrIP[i] = '*';}
+                  }
+                  if (count != 3 && isIP == 1) {
+                    Dialog_message("error", "Incorrect IP address format", 0);
+                    exitrequest = 1;
+                avgTime = 0;
+                minTime = 100000;
+                maxTime = 0;
+                LostPack = 0;
+                PacketLoss = 0;
+                countOfSuccess = 0;
+                hostOrIP = "";
+                NumOfPack = 3;
+                visableHostOrIP = "";
+                  }
+                  if (isIP) {
+                    int oct1 = 0;
+                    int oct2 = 0;
+                    int oct3 = 0;
+                    int oct4 = 0;
+                    // 123.123*123.123
+                    oct1 = hostOrIP.substring(0, hostOrIP.indexOf('.')).toInt();
+                    oct2 = hostOrIP.substring(hostOrIP.indexOf('.') + 1, hostOrIP.indexOf('*')).toInt();
+                    oct3 = hostOrIP.substring(hostOrIP.indexOf('*') + 1, hostOrIP.lastIndexOf('.')).toInt();
+                    oct4 = hostOrIP.substring(hostOrIP.lastIndexOf('.') + 1).toInt();
+                    for(int x : {oct1, oct2, oct3, oct4}) {
+                      if (x > 255 || x < 0) {
+                        Dialog_message("error", "Incorrect IP address octet(s) value", 0);
+                        exitrequest = 1;
+                                        avgTime = 0;
+                minTime = 100000;
+                maxTime = 0;
+                LostPack = 0;
+                PacketLoss = 0;
+                hostOrIP = "";
+                NumOfPack = 3;
+                countOfSuccess = 0;
+                visableHostOrIP = "";
+                      }
+                    }
+                    bool accessibility[NumOfPack] = {};
+                    int times[NumOfPack] = {};
+                    IPAddress ip(oct1, oct2, oct3, oct4);
+                    for(int i = 0; i < NumOfPack; i++) {
+                      bool Result = Ping.ping(ip, 1);
+                      int time = (int)Ping.averageTime();
+                      accessibility[i] = Result;
+                      if (Result == 1) {
+                        countOfSuccess++;
+                        times[i] = time;
+                      }
+                    }
+                    int sumOfTimes = 0;
+                    for (int x : times) {
+                      if (x != 0) {
+                      sumOfTimes += x;
+                      minTime = min(x, minTime);
+                      maxTime = max(x, maxTime);
+                      }
+                    }
+                    if (countOfSuccess != 0) {
+                    avgTime = sumOfTimes / countOfSuccess;
+                    } else {
+                      avgTime = 0;
+                    }
+                    LostPack = NumOfPack - countOfSuccess;
+                    PacketLoss = 100 - (((float)countOfSuccess / (float)NumOfPack) * 100);
+                    flag7 = 0;
+                  } else {
+                    bool accessibility[NumOfPack] = {};
+                    int times[NumOfPack] = {};
+                    for(int i = 0; i < NumOfPack; i++) {
+                      bool Result = Ping.ping(hostOrIP.c_str(), 1);
+                      int time = (int)Ping.averageTime();
+                      accessibility[i] = Result;
+                      if (Result == 1) {
+                        countOfSuccess++;
+                        times[i] = time;
+                      }
+                    }
+                    int sumOfTimes = 0;
+                    for (int x : times) {
+                      if (x != 0) {
+                      sumOfTimes += x;
+                      minTime = min(x, minTime);
+                      maxTime = max(x, maxTime);
+                    }
+                  }
+                  if (countOfSuccess != 0) {
+                    avgTime = sumOfTimes / countOfSuccess;
+                  } else {
+                    avgTime = 0;
+                  }
+                    LostPack = NumOfPack - countOfSuccess;
+                    PacketLoss = 100 - (((float)countOfSuccess / (float)NumOfPack) * 100);
+                    flag7 = 0;
+                  }
+                }
+              }
+              if (listnow == 3) {
+                exitrequest = 1;
+                avgTime = 0;
+                minTime = 100000;
+                maxTime = 0;
+                LostPack = 0;
+                PacketLoss = 0;
+                hostOrIP = "";
+                countOfSuccess = 0;
+                NumOfPack = 3;
+                visableHostOrIP = "";
+              }
+            }
+          }
+        }
+      }
+      if (listnow == 1) {
+
+      }
+      if (listnow == 2) {
+        ZeroFlags();
+        String filename = "";
+        listnow = 0;
+        exitrequest = 0;
+        while (!exitrequest) {
+          opros();
+          if (listnow < 0) {listnow = 0;}
+          if (listnow > 2) {listnow = 2;}
+          if (listnow == 2) {exitflag = 1;} else {exitflag = 0;}
+          if (!flag30) {
+            String path = selectFileWithExtension(".html", "Select html doc");
+        File file = SD.open(path, FILE_READ);
+        filename = String(file.name());
+        Serial.println("filename: " + filename);
+        OPS_path = path;
+        Serial.println("OPS_path: " + OPS_path);
+        file.close();
+        flag30 = 1;
+          }
+        if (!flag10) {
+          tft.fillScreen(tft.color24to16(0x7027FF)); //фиолетовый
+          tft.fillRoundRect(3, 3, 154, 13, 5, tft.color24to16(0xD8FF00)); //лаймовый
+          drawString(10, 5, "One-page WebDoc", tft.color24to16(0x7027FF));
+          flag10 = 1;
+        }
+        if (!flag11) {
+          if (!OPS_FLAG) {
+            tft.fillRect(13, 20, 75, 11, tft.color24to16(0x7027FF));
+            drawString(13, 20, "Start server", tft.color24to16(0xD8FF00), (listnow == 0) ? TFT_RED : tft.color24to16(0x7027FF));
+          } else {
+            tft.fillRect(13, 20, 75, 11, tft.color24to16(0x7027FF));
+            drawString(13, 20, "Stop server", tft.color24to16(0xD8FF00), (listnow == 0) ? TFT_RED : tft.color24to16(0x7027FF));
+          }
+          drawString(13, 31, "Select another file", tft.color24to16(0xD8FF00), (listnow == 1) ? TFT_RED : tft.color24to16(0x7027FF));
+          drawString(13, 42, "Selected WebDoc:", tft.color24to16(0xD8FF00), tft.color24to16(0x7027FF));
+          drawString(13, 53, filename, tft.color24to16(0xD8FF00), tft.color24to16(0x7027FF));
+          drawString(13, 112, "Exit", tft.color24to16(0xD8FF00), (listnow == 2) ? TFT_RED : tft.color24to16(0x7027FF));
+          flag11 = 1;
+        }
+        if (listBefore != listnow) {
+          listBefore = listnow;
+          flag11 = 0;
+        }
+        if (millis() - lastpresstimer1 > 500) {
+          lastpresstimer1 = millis();
+          if (pressnow == 3) {
+            if (listnow == 0) {
+              if (!OPS_FLAG) {
+              Serial.println("OPS FLAG 0 (begin)");
+              server.stop();
+              OPWD.on("/", OnepageHandler);
+              OPWD.begin();
+              OPS_FLAG = 1;
+              } else {
+                Serial.println("OPS FLAG 1 (close)");
+                OPWD.stop();
+                startSDServer();
+                OPS_FLAG = 0;
+              }
+            }
+            if (listnow == 1) {
+              if (OPS_FLAG == 0) {
+              flag30 = 0;
+              flag11 = 0;
+              }
+            }
+            if (listnow == 2) {
+              exitrequest = 1;
+              ZeroFlags();
+              startSDServer();
+            }
+          }
+        }
+      }
+      }
+      if (listnow == 3) {
+        exitrequest = 0;
+        listnow = 0;
+        while (!exitrequest) {
+          opros();
+          //tft.color24to16(0x00f5D4) неоновая мята
+          //tft.color24to16(0x365447) ноново розовый
+          //tft.color24to16(0x171717) тёмно серый
+          if (listnow < 0) {listnow = 0;}
+          if (listnow > 1) {listnow = 1;}
+          if (listnow == 1) {exitflag = 1;} else {exitflag = 0;}
+          if (!flag5) {
+            tft.fillScreen(tft.color24to16(0x00f5D4));
+            tft.fillRectVGradient(3, 3, 154, 11, tft.color24to16(0x00f5D4), tft.color24to16(0x365447));
+            tft.setTextColor(tft.color24to16(0x171717));
+            tft.drawCentreString("ScanLAN", 80, 5, 1);
+            flag5 = 1;
+          }
+          if (!flag6) {
+            flag6 = 1;
+            drawString(8, 15, "GatewayIP:" + WiFi.gatewayIP().toString(), tft.color24to16(0x365447), tft.color24to16(0x00f5D4));
+            drawString(8, 26, "SubNetMask:" + WiFi.subnetMask().toString(), tft.color24to16(0x365447), tft.color24to16(0x00f5D4));
+            drawString(8, 37, "Max hosts: " + String(maxHostsInNetwork()), tft.color24to16(0x365447), tft.color24to16(0x00f5D4));
+          }
+          if (!flag7) {
+            flag7 = 1;
+            drawString(8, 48, "Start scanning", tft.color24to16(0x171717), (listnow == 0) ? tft.color24to16(0x365447) : tft.color24to16(0x00f5D4));
+            drawString(8, 112, "Exit", tft.color24to16(0x171717), (listnow == 1) ? tft.color24to16(0x365447) : tft.color24to16(0x00f5D4));
+          }
+          if (listBefore != listnow) {
+            listBefore = listnow;
+            flag7 = 0;
+          }
+          if (millis() - lastpresstimer1 > 500) {
+            if (pressnow == 3) {
+              if (listnow == 0) {
+                static std::vector<IPAddress> hosts;
+                hosts.clear();
+                IPAddress network = WiFi.networkID();
+                uint32_t baseIP = ((uint32_t)network[0] << 24) | ((uint32_t)network[1] << 16) | ((uint32_t)network[2] << 8) | ((uint32_t)network[3]);
+                uint32_t maxHosts = maxHostsInNetwork();
+                tft.fillScreen(tft.color24to16(0x365447));
+                for (uint32_t i = 1; i <= maxHosts; i++) {
+                  opros();
+                  uint32_t rawIP = baseIP + i;
+                  IPAddress targetIP((rawIP >> 24) & 0xFF, (rawIP >> 16) & 0xFF, (rawIP >> 8) & 0xFF, rawIP & 0xFF);
+                  drawString(13, 17, "Progress: " + String(i) + "/" + String(maxHosts), TFT_BLACK, tft.color24to16(0x00f5D4));
+                  if (Ping.ping(targetIP, 1)) {
+                    hosts.push_back(targetIP);
+                    drawString(13, 28, "Hosts found: " + String(hosts.size()), TFT_BLACK, tft.color24to16(0x00f5D4));
+                    }
+                  yield();
+                  }
+                while (!exitrequest) {
+                  {
+                    bool listExit = false;
+                    int selectedHost = 0;
+                    int page = -1;
+                    flag8 = 0;
+                    flag9 = 0;
+                    const uint16_t bg = tft.color24to16(0xf0442e);
+                    const uint16_t fg = tft.color24to16(0x171717);
+                    const uint16_t selectedBg = tft.color24to16(0xf5f0dc);
+                    while (!listExit && !exitrequest)
+                    {
+                      opros();
+                      if (millis() - lastpresstimer1 > 200)
+                      {
+                        bool moved = false;
+                        if (pressnow == 1 && selectedHost > 0)
+                        {
+                          selectedHost--;
+                          moved = true;
+                        }
+                        else if (pressnow == 5 && !hosts.empty() && selectedHost < (int)hosts.size() - 1)
+                        {
+                          selectedHost++;
+                          moved = true;
+                        }
+                        else if (pressnow == 2)
+                        {
+                          listExit = true;
+                          exitrequest = 1;
+                        }
+                        if (moved)
+                        {
+                          lastpresstimer1 = millis();
+                        }
+                      }
+                      int currentPage = selectedHost / 8;
+                      if (!flag8 || page != currentPage)
+                      {
+                        flag8 = 1;
+                        flag9 = 0;
+                        page = currentPage;
+                        tft.fillScreen(bg);
+                        tft.drawCentreString("ScanLAN: " + String(hosts.size()), 80, 1, 1);
+                        for (int row = 0; row < 8; row++)
+                        {
+                          tft.drawRect(3, 17 + row * 13, TFT_WIDTH - 6, 13, fg);
+                        }
+                        if (hosts.empty())
+                        {
+                          drawString(8, 48, "No hosts found", fg, bg);
+                        }
+                        else
+                        {
+                          int start = page * 8;
+                          int end = min(start + 8, (int)hosts.size());
+                          for (int i = start; i < end; i++)
+                          {
+                            int row = i - start;
+                            int y = 19 + row * 13;
+                            uint16_t textBg = (i == selectedHost) ? selectedBg : bg;
+                            uint16_t textFg = (i == selectedHost) ? fg : TFT_BLACK;
+                            tft.fillRect(5, 18 + row * 13, TFT_WIDTH - 10, 11, textBg);
+                            drawString(8, y, hosts[i].toString(), textFg, textBg);
+                          }
+                        }
+                        String pageInfo =
+                            String(page + 1) + "/" +
+                            String(max(1, (int)((hosts.size() + 7) / 8)));
+                        tft.drawRightString(
+                            pageInfo, TFT_WIDTH - 4, 119, 1);
+                        flag9 = 1;
+                      }
+                      yield();
+                    }
+                    ZeroFlags();
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if (exitflag == 1 && pressnow == 3) {
+        exitFunc();
+        clearArrLen();
+    }
+  }
 void bluetoothfunc()
 {
-  // Заглушка для функции Bluetooth
 }
 void nrf24l01func()
 {
@@ -2073,7 +3078,6 @@ void setSpeedofSpamming()
 }
 String textAnimation(String text, int len)
 {
-  // нужна анимация текста, чтобы каждая буква поочерёдно делалась заглавной, затем сразу становилась маленькой.
   String result = "";
   uint8_t currentUpperCharIndex = textanimcount;
   for (int i = 0; i < len; i++)
@@ -2092,7 +3096,7 @@ String textAnimation(String text, int len)
 void attackNRF()
 {
   static uint32_t attacktimer;
-  static uint8_t chSEL = 0; // ИСПРАВЛЕНО: было локальной переменной, сбрасывалось в 0 при каждом вызове
+  static uint8_t chSEL = 0;
 
   if (listnow < 6)
     listnow = 6;
@@ -2178,9 +3182,6 @@ void attackNRF()
       }
     }
   }
-
-  // ИСПРАВЛЕНО: выход вынесен из-под блока таймера и из-под проверки listnow == 6
-  // В оригинале exitflag == 1 при listnow == 7, но проверка была внутри if (listnow == 6) — никогда не срабатывало
   if (exitflag == 1 && pressnow == 3 && flagpress == 0)
   {
     flagpress = 1;
@@ -2194,9 +3195,9 @@ void Settings()
 {
   if (listnow < 0)
     listnow = 0;
-  if (listnow > 7)
-    listnow = 7;
-  if (listnow == 7)
+  if (listnow > 8)
+    listnow = 8;
+  if (listnow == 8)
     exitflag = 1;
   else
     exitflag = 0;
@@ -2215,6 +3216,7 @@ void Settings()
     lengthOfString[4] = 5;
     lengthOfString[5] = 8;
     lengthOfString[6] = 11;
+    lengthOfString[7] = 18;
     drawSelector();
     drawString(13, 13, "Time&date", BLACK, BACKGROUND_COLOR);
     drawString(95, 13, "Settings", BLACK, BACKGROUND_COLOR);
@@ -2224,9 +3226,10 @@ void Settings()
     drawString(13, 57, "Fonts", BLACK, BACKGROUND_COLOR);
     drawString(13, 68, "changeUI", BLACK, BACKGROUND_COLOR);
     drawString(13, 79, "Diagnostics", BLACK, BACKGROUND_COLOR);
+    drawString(13, 90, "Calibrate keyboard", BLACK, BACKGROUND_COLOR);
     drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
     drawString(55, 57, strbatteryVoltage, BLACK, BACKGROUND_COLOR);
-    drawString(13, 90, WiFi.localIP().toString(), BLACK, BACKGROUND_COLOR);
+    drawString(13, 101, WiFi.localIP().toString(), BLACK, BACKGROUND_COLOR);
     flag11 = 1;
   }
   if (listBefore != listnow)
@@ -2247,6 +3250,12 @@ void Settings()
         selectorfunc = 13;
         setTimeDate();
       }
+      if (listnow == 1) {
+        listnow = 0;
+        clearArrLen();
+        selectorfunc = 21;
+        WIFIsettings();
+      }
       if (listnow == 2)
       {
         listnow = 0;
@@ -2266,6 +3275,26 @@ void Settings()
         Diagnostics();
         listnow = 0;
         selectorfunc = 11;
+      }
+      if (listnow == 7) {
+        exitrequest = 0;
+        uint32_t timer = millis();
+        while (millis() - timer < 20000) {
+          if (!flag20) {
+            tft.fillRectVGradient(0, 0, 160, 128, TFT_GOLD, TFT_MAGENTA);
+          tft.fillRoundRect(0, 0, TFT_HEIGHT, 11, 5, TFT_GOLD);
+          tft.drawCentreString("Keyboard calibrate", 80, 2, 1);
+            flag20 = !flag20;
+          }
+          tft.fillRect(18, 110, 100, 11, TFT_WHITE);
+          drawString(20, 110, "Time to exit: " + String((20 - ((millis() - timer) / 1000))), BLACK);
+          tft.setTextSize(3);
+          tft.fillRect(23, 47, 74, 27, TFT_WHITE);
+          drawString(25, 50, String(analogRead(pinjoystick)), TFT_BLACK);
+          tft.setTextSize(1);
+        }
+        exitFunc();
+        exitrequest = 1;
       }
     }
   }
@@ -2336,7 +3365,6 @@ void changeUI()
 }
 void setBatterySettings()
 {
-  // функция для настроек сна, коэффицентов расчёта напряжения.
   if (listnow < 4)
     listnow = 4;
   if (listnow > 7)
@@ -2435,9 +3463,6 @@ void drawTimeDateSelector(uint8_t listnow)
 }
 void setTimeDate()
 {
-  // так, короче задача. Сначала будет меню с кнопкой даты, времени, сверху будет показана дата и время. также нужна отдельная кнопка выхода.
-  // если нажать на кнопку смены даты или времени, то высветится диалоговое окно с предупреждением, так как неправильно выставленная дата может привести к формированию неправильных ключей доступа к настройкам с компа (функция будет позже добавлена)
-  //  после нажатия кнопки выхода делаем selectorfunc = 0 и соответственно выходим.
   if (listnow < 0)
     listnow = 0;
   if (listnow > 1)
@@ -2518,14 +3543,13 @@ int findStringIndex(String arr[], int size, String target)
       return i;
     }
   }
-  return -1; // только если ничего не нашли
+  return -1;
 }
 int getDaysInMonth(int month, int year)
 {
   switch (month)
   {
-  case 2: // Февраль
-    // Проверка на високосный год
+  case 2:
     if ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0))
     {
       return 29;
@@ -2537,9 +3561,9 @@ int getDaysInMonth(int month, int year)
   case 4:
   case 6:
   case 9:
-  case 11: // Апрель, июнь, сентябрь, ноябрь
+  case 11:
     return 30;
-  default: // Остальные месяцы
+  default:
     return 31;
   }
 }
@@ -2563,13 +3587,12 @@ void processSetTD()
     flag27 = 0;
     firstRunpsTD = false;
 
-    // Инициализируем дату текущими значениями
+
     newDay = now.day();
     newMonth = now.month();
     newYear = now.year();
   }
 
-  // Инициализация текущих значений времени
   if (flag19 == 0)
   {
     currentHour = (now.hour() < 10) ? "0" + String(now.hour()) : String(now.hour());
@@ -2577,7 +3600,6 @@ void processSetTD()
     flag19 = 1;
   }
 
-  // Поиск индексов
   indexHour = findStringIndex(hourStrings, 24, currentHour);
   indexMinute = findStringIndex(minuteStrings, 60, currentMinute);
 
@@ -2593,7 +3615,6 @@ void processSetTD()
     flag20 = 1;
   }
 
-  // ШАГ 0: редактирование времени
   if (step == 0)
   {
     if (flag17 == 0)
@@ -2603,38 +3624,35 @@ void processSetTD()
       tft.setTextFont(1);
       tft.setTextSize(2);
 
-      // Отображаем текущее время крупно
+
       drawString(50, 44, hourStrings[newHourIndex], (Hlistnow == 0) ? TFT_RED : BLACK);
       drawString(80, 44, ":", BLACK);
       drawString(95, 44, minuteStrings[newMinuteIndex], (Hlistnow == 1) ? TFT_RED : BLACK);
 
       tft.setTextSize(1);
 
-      // Отображаем предыдущие значения (часы)
       int prevHour1 = (newHourIndex - 1 + 24) % 24;
       int prevHour2 = (newHourIndex - 2 + 24) % 24;
       drawString(55, 30, hourStrings[prevHour1], BLACK);
       drawString(55, 19, hourStrings[prevHour2], BLACK);
-
-      // Следующие значения (часы)
       int nextHour1 = (newHourIndex + 1) % 24;
       int nextHour2 = (newHourIndex + 2) % 24;
       drawString(55, 65, hourStrings[nextHour1], BLACK);
       drawString(55, 76, hourStrings[nextHour2], BLACK);
 
-      // Предыдущие значения (минуты)
+
       int prevMin1 = (newMinuteIndex - 1 + 60) % 60;
       int prevMin2 = (newMinuteIndex - 2 + 60) % 60;
       drawString(100, 30, minuteStrings[prevMin1], BLACK);
       drawString(100, 19, minuteStrings[prevMin2], BLACK);
 
-      // Следующие значения (минуты)
+
       int nextMin1 = (newMinuteIndex + 1) % 60;
       int nextMin2 = (newMinuteIndex + 2) % 60;
       drawString(100, 65, minuteStrings[nextMin1], BLACK);
       drawString(100, 76, minuteStrings[nextMin2], BLACK);
 
-      // Добавляем подсказку
+
       tft.setTextSize(1);
       drawString(13, 100, "Use <> to switch", TFT_WHITE, BACKGROUND_COLOR);
       drawString(13, 110, "Press to confirm", TFT_GREEN, BACKGROUND_COLOR);
@@ -2642,60 +3660,59 @@ void processSetTD()
       flag17 = 1;
     }
 
-    // Обработка джойстика
+
     if (millis() - lastpresstimer1 > 300)
     {
       lastpresstimer1 = millis();
 
-      if (Hlistnow == 0) // Редактируем часы
+      if (Hlistnow == 0)
       {
         if (pressnow == 1)
-        { // Вверх
+        {
           newHourIndex = (newHourIndex - 1 + 24) % 24;
           flag17 = 0;
         }
         else if (pressnow == 5)
-        { // Вниз
+        {
           newHourIndex = (newHourIndex + 1) % 24;
           flag17 = 0;
         }
         else if (pressnow == 4)
-        { // Вправо - переключиться на минуты
+        {
           Hlistnow = 1;
           flag17 = 0;
         }
       }
-      else if (Hlistnow == 1) // Редактируем минуты
+      else if (Hlistnow == 1)
       {
         if (pressnow == 1)
-        { // Вверх
+        {
           newMinuteIndex = (newMinuteIndex - 1 + 60) % 60;
           flag17 = 0;
         }
         else if (pressnow == 5)
-        { // Вниз
+        {
           newMinuteIndex = (newMinuteIndex + 1) % 60;
           flag17 = 0;
         }
         else if (pressnow == 2)
-        { // Влево - переключиться на часы
+        {
           Hlistnow = 0;
           flag17 = 0;
         }
       }
 
-      // Подтверждение выбора
+
       if (pressnow == 3 && flagpress == 0)
       {
         flagpress = 1;
-        step = 1;     // Переходим к дате
-        Hlistnow = 2; // Начинаем с дня
+        step = 1;
+        Hlistnow = 2;
         flag27 = 0;
       }
     }
   }
 
-  // ШАГ 1: редактирование даты
   else if (step == 1)
   {
     if (flag27 == 0)
@@ -2704,12 +3721,12 @@ void processSetTD()
       drawBoards();
       tft.setTextSize(2);
 
-      // Подсвечиваем текущий редактируемый элемент
+
       uint16_t dayColor = (Hlistnow == 2) ? TFT_RED : BLACK;
       uint16_t monthColor = (Hlistnow == 3) ? TFT_RED : BLACK;
       uint16_t yearColor = (Hlistnow == 4) ? TFT_RED : BLACK;
 
-      // Форматируем с ведущими нулями
+
       String dayStr = (newDay < 10) ? "0" + String(newDay) : String(newDay);
       String monthStr = (newMonth < 10) ? "0" + String(newMonth) : String(newMonth);
 
@@ -2721,44 +3738,44 @@ void processSetTD()
 
       tft.setTextSize(1);
 
-      // Отображаем возможные значения для текущего поля
+
       if (Hlistnow == 2)
-      { // День
+      {
         drawString(30, 30, String(newDay - 2), BLACK);
         drawString(30, 19, String(newDay - 1), BLACK);
         drawString(30, 65, String(newDay + 1), BLACK);
         drawString(30, 76, String(newDay + 2), BLACK);
       }
       else if (Hlistnow == 3)
-      { // Месяц
+      {
         drawString(65, 30, String(newMonth - 2), BLACK);
         drawString(65, 19, String(newMonth - 1), BLACK);
         drawString(65, 65, String(newMonth + 1), BLACK);
         drawString(65, 76, String(newMonth + 2), BLACK);
       }
       else if (Hlistnow == 4)
-      { // Год
+      {
         drawString(100, 30, String(newYear - 2), BLACK);
         drawString(100, 19, String(newYear - 1), BLACK);
         drawString(100, 65, String(newYear + 1), BLACK);
         drawString(100, 76, String(newYear + 2), BLACK);
       }
 
-      // Подсказки
+
       drawString(13, 100, "Use <> to switch", TFT_WHITE, BACKGROUND_COLOR);
       drawString(13, 110, "Press to save", TFT_GREEN, BACKGROUND_COLOR);
 
       flag27 = 1;
     }
 
-    // Обработка джойстика для даты
+
     if (millis() - lastpresstimer1 > 300)
     {
       lastpresstimer1 = millis();
 
-      // Переключение между полями
+
       if (pressnow == 4)
-      { // Вправо
+      {
         if (Hlistnow < 4)
         {
           Hlistnow++;
@@ -2766,7 +3783,7 @@ void processSetTD()
         }
       }
       else if (pressnow == 2)
-      { // Влево
+      {
         if (Hlistnow > 2)
         {
           Hlistnow--;
@@ -2774,66 +3791,60 @@ void processSetTD()
         }
       }
 
-      // Изменение значений
       if (Hlistnow == 2)
-      { // День
+      {
         if (pressnow == 1)
-        { // Вверх
+        {
           newDay--;
           flag27 = 0;
         }
         else if (pressnow == 5)
-        { // Вниз
+        {
           newDay++;
           flag27 = 0;
         }
-        // Проверка корректности дня
         newDay = constrain(newDay, 1, getDaysInMonth(newMonth, newYear));
       }
       else if (Hlistnow == 3)
-      { // Месяц
+      {
         if (pressnow == 1)
-        { // Вверх
+        {
           newMonth--;
           flag27 = 0;
         }
         else if (pressnow == 5)
-        { // Вниз
+        {
           newMonth++;
           flag27 = 0;
         }
         newMonth = constrain(newMonth, 1, 12);
-        // Корректируем день под новый месяц
         int maxDays = getDaysInMonth(newMonth, newYear);
         if (newDay > maxDays)
           newDay = maxDays;
         flag27 = 0;
       }
       else if (Hlistnow == 4)
-      { // Год
+      {
         if (pressnow == 1)
-        { // Вверх
+        {
           newYear--;
           flag27 = 0;
         }
         else if (pressnow == 5)
-        { // Вниз
+        {
           newYear++;
           flag27 = 0;
         }
         newYear = constrain(newYear, 2000, 2099);
-        // Корректируем день под новый год (для февраля)
         int maxDays = getDaysInMonth(newMonth, newYear);
         if (newDay > maxDays)
           newDay = maxDays;
         flag27 = 0;
       }
 
-      // Сохранение
       if (pressnow == 3 && flagpress == 0)
       {
         flagpress = 1;
-        // Сохраняем время и дату в RTC
         update_RTC(newHourIndex, newMinuteIndex, 0, newDay, newMonth, newYear);
         firstRunpsTD = true;
         clearArrLen();
@@ -2844,14 +3855,10 @@ void processSetTD()
 }
 void update_RTC(int hourIndex, int minuteIndex, int second, int day, int month, int year)
 {
-  // Преобразуем индексы обратно в числа
-  int hour = hourIndex;     // Индекс совпадает с часом
-  int minute = minuteIndex; // Индекс совпадает с минутой
-
+  int hour = hourIndex;
+  int minute = minuteIndex;
   DateTime setTD(year, month, day, hour, minute, second);
   rtc.adjust(setTD);
-
-  // Обновляем глобальную переменную now
   now = rtc.now();
 }
 void Diagnostics()
@@ -2872,9 +3879,13 @@ void Diagnostics()
   {
     exitflag = 0;
   }
-
-  if (diag_flag1 == 0)
+  if (!flag35) {
+    tft.fillScreen(0x343C);
+    flag35 = !flag35;
+  }
+  if (!flag18)
   {
+    flag18 = !flag18;
     lengthOfString[0] = 16;
     lengthOfString[1] = 10;
     lengthOfString[2] = 7;
@@ -2884,11 +3895,6 @@ void Diagnostics()
     lengthOfString[6] = 10;
     drawBoards();
     drawSelector();
-    if (flag18 == 0)
-    {
-      tft.fillScreen(0x343C);
-      flag18 = 1;
-    }
     drawString(13, 13, "Test all devices", BLACK, BACKGROUND_COLOR);
     drawString(110, 13, "Diag.", BLACK, BACKGROUND_COLOR);
     drawString(13, 24, "Test Radio", BLACK, BACKGROUND_COLOR);
@@ -2897,13 +3903,25 @@ void Diagnostics()
     drawString(13, 57, "Test SD-card speed", BLACK, BACKGROUND_COLOR);
     drawString(13, 68, "Test Wi-Fi and Bluetooth", BLACK, BACKGROUND_COLOR);
     drawString(13, 79, "ESP32 info", BLACK, BACKGROUND_COLOR);
+    drawString(13, 90, "Last reset reason: ", BLACK, BACKGROUND_COLOR);
+    drawString(13, 101, String((esp_reset_reason() == 0) ? "UNKNOWN" :
+                               (esp_reset_reason() == 1) ? "POWER-ON-EVENT" :
+                               (esp_reset_reason() == 2) ? "EXTERNAL PIN" :
+                               (esp_reset_reason() == 3) ? "PROGRAM esp_restart" :
+                               (esp_reset_reason() == 4) ? "PANIC" :
+                               (esp_reset_reason() == 5) ? "WDT INTERRUPT" :
+                               (esp_reset_reason() == 6) ? "WDT TASK" :
+                               (esp_reset_reason() == 7) ? "OTHER WDT" :
+                               (esp_reset_reason() == 8) ? "DEEPSLEEP" :
+                               (esp_reset_reason() == 9) ? "NOT STABLE VOLTAGE" :
+                               (esp_reset_reason() == 10) ? "RESET BY SDI0" : "UNKNOWN"), BLACK, BACKGROUND_COLOR);
     drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
     diag_flag1 = 1;
   }
   if (listBefore != listnow)
   {
     listBefore = listnow;
-    diag_flag1 = 0;
+    flag18 = 0;
   }
   if (millis() - lastpresstimer1 > 1000)
   {
@@ -2955,7 +3973,6 @@ void Diagnostics()
       }
     }
   }
-  anim();
   if (exitflag == 1 && pressnow == 3)
   {
     exitFunc();
@@ -3281,36 +4298,85 @@ void diagnostic_process(uint8_t preset)
   } */
   if (preset == 4)
   {
+    if(!SD.exists("/temp/")) {
+      SD.mkdir("/temp");
+    }
     tft.fillScreen(0x0000);
-    drawString(100, 13, "Diagnostic", WHITE, BACKGROUND_COLOR);
-    drawString(13, 13, "testing SD-card:", WHITE, BACKGROUND_COLOR);
-    drawString(13, 24, "speed...", WHITE, BACKGROUND_COLOR);
-    sd_spi.setDataMode(SPI_MODE0);
-    sd_spi.begin(18, 19, 23, 5);
-    if (SD.begin(SDcs, sd_spi) == 0)
-    {
-      drawString(60, 24, "failed", WHITE, BACKGROUND_COLOR);
-      Serial.println("SD card initialization failed");
+    drawString(100, 24, "Diagnostic", WHITE, BACKGROUND_COLOR);
+    drawString(13, 13, "test SD-card: Extended", WHITE, BACKGROUND_COLOR);
+    tft.drawRect(13, 33, TFT_HEIGHT - 26, 15, TFT_RED);
+    tft.drawRect(13, 52, TFT_HEIGHT - 26, 15, TFT_GREEN);
+    tft.drawRect(13, 71, TFT_HEIGHT - 26, 15, TFT_BLUE);
+    //write test
+    drawString(15, 37, "Write", WHITE, BLACK);
+    drawString(15, 56, "Read", WHITE, BLACK);
+  drawString(15, 75, "Volume", WHITE, BLACK);
+  drawString(55, 75, String(SD.cardSize() / 1024 / 1024) + " MBytes", WHITE, BLACK);
+    int bestResult = 0;
+    int bestReadResult = 0;
+    int result;
+    int readResult;
+    File tempfile;
+    int readMassive = 262144;
+    for (int i = 0; i < 5; i++) {
+    if (SD.exists("/temp/sdtest.txt")) {
+      SD.remove("/temp/sdtest.txt");
     }
-    uint32_t start = millis();
-    File filetest = SD.open("test.txt", FILE_WRITE);
-    for (int i = 0; i < 1000000; i++)
-    {
-      filetest.println("Записываем строку размером 34 байт");
-      if (millis() - start >= 1000)
-      {
-        uint16_t totalbytes = i * 34;
-        uint16_t speed = totalbytes;
-        drawString(13, 24, "speed:  " + String(speed) + " bytes/s", WHITE, BACKGROUND_COLOR);
-        filetest.close();
-        SD.remove("test.txt");
-        break;
-      }
+    tempfile = SD.open("/temp/sdtest.txt", FILE_APPEND);
+    uint32_t startAttemptTime = millis();
+    int durationAttempt = 500;
+    uint32_t writtenbytesW = 0;
+    while (millis() < startAttemptTime + durationAttempt) {
+      tempfile.write(0xA5);
+      writtenbytesW += 1;
     }
+    result = writtenbytesW / 1024 * (1000 / durationAttempt);
+    tempfile.close();
+    bestResult = max(bestResult, result);
+    tft.fillRect(80, 36, 45, 9, BLACK);
+    drawString(80, 36, String(bestResult) + "KB/s", WHITE, BLACK);
+  }
+  SD.remove("/temp/sdtest.txt");
+  //Read-test
+  for (int i = 0; i < 5; i++) {
+    tempfile = SD.open("/temp/sdtest.txt", FILE_WRITE);
+    uint8_t data[512];
+    for (int i = 0; i < 512; i++) {
+      data[i] = i & 0xFF;
+    }
+    uint32_t writtenbytesR = 0;
+    while(writtenbytesR < 262144) {
+      tempfile.write(data, sizeof(data));
+      writtenbytesR += sizeof(data);
+    }
+    tempfile.close();
+    tempfile = SD.open("/temp/sdtest.txt", FILE_READ);
+    uint32_t startReadTest = millis();
+    if (tempfile.size() > 100) {
+      uint32_t ReadedBytes = 0;
+      uint8_t anything[512];
+    while (tempfile.available()) {
+     tempfile.read(anything, sizeof(anything));
+     ReadedBytes++;
+    }
+  } else {
+    Dialog_message("error", "file size incorrect", 0);
+  }
+    uint32_t elapsedMs = millis() - startReadTest;
+    if (elapsedMs == 0) elapsedMs = 1;
+    readResult = (readMassive / 1024.0) / (elapsedMs / 1000.0);
+    bestReadResult = max(readResult, bestReadResult);
+    tft.fillRect(80, 56, 50, 9, TFT_BLACK);
+    drawString(80, 56, String(bestReadResult) + " KB/s", WHITE, BLACK);
+  }
+  tempfile.close();
+  SD.remove("/temp/sdtest.txt");
+  delay(3000);
     Dialog_message("Diagnostic", "Test completed", 0, "", "", "");
     selectorfunc = 0;
     exitFunc();
     mainmenu();
+    return;
   }
   if (preset == 5)
   {
@@ -3374,12 +4440,12 @@ void diagnostic_process(uint8_t preset)
     selectorfunc = 0;
     exitFunc();
   }
+  exitFunc();
+  return;
 }
 int Dialog_message(const String title, const String message, int num_of_selections, const String sel1, const String sel2, const String sel3)
 {
   int selected_item = 0;
-
-  // Отрисовка диалога
   tft.fillRect(15, 15, TFT_HEIGHT - 30, TFT_WIDTH - 30, 0x9CF3);
   tft.drawRect(15, 15, TFT_HEIGHT - 30, TFT_WIDTH - 30, 0x0000);
   tft.setTextColor(0xB596);
@@ -3387,12 +4453,10 @@ int Dialog_message(const String title, const String message, int num_of_selectio
   tft.drawString(title, 50, 22);
   drawTextInDialog(message);
   tft.setTextColor(TFT_BLACK);
-  drawJpeg("/znak_voprosa.jpg", 24, 40);
+  drawJpeg("/ESP_EPTD/EPTD_ICONS/Dialog_Message/znak_voprosa.jpg", 24, 40);
 
   uint32_t dialogStartTime = millis();
   const uint32_t DIALOG_TIMEOUT = 30000;
-
-  // Без кнопок - просто ждем
   if (num_of_selections == 0)
   {
     while (millis() - dialogStartTime < 5000)
@@ -3403,8 +4467,6 @@ int Dialog_message(const String title, const String message, int num_of_selectio
     }
     return 0;
   }
-
-  // Отрисовка кнопок
   if (num_of_selections == 1)
   {
     tft.drawRect(55, 95, 50, 12, 0x000000);
@@ -3426,14 +4488,10 @@ int Dialog_message(const String title, const String message, int num_of_selectio
     tft.drawRect(101, 95, 30, 12, 0x000000);
     tft.drawString(sel3, 103, 95);
   }
-
-  // Ожидание выбора
   while (true)
   {
     yield();
     opros();
-
-    // Таймаут
     if (millis() - dialogStartTime > DIALOG_TIMEOUT)
     {
       Serial.println("Dialog timeout!");
@@ -3450,13 +4508,13 @@ int Dialog_message(const String title, const String message, int num_of_selectio
       }
       else if (num_of_selections == 2)
       {
-        if (pressnow == 2 && flagpress == 0) // Левая кнопка
+        if (pressnow == 2 && flagpress == 0)
         {
           flagpress = 1;
           lastpresstimer1 = millis();
           return 1;
         }
-        else if (pressnow == 4 && flagpress == 0) // Правая кнопка
+        else if (pressnow == 4 && flagpress == 0)
         {
           flagpress = 1;
           lastpresstimer1 = millis();
@@ -3612,43 +4670,208 @@ void DEBUG(String parametr)
     Serial.println("Analog Signal: " + String(analogRead(pinjoystick)) + "  ");
   }
 }
+void Timer() {
+  static uint16_t gold = tft.color24to16(0xffd700);
+  static uint16_t purple = tft.color24to16(0x6a0dad);
+  static bool changetimeflag = 0;
+  static uint32_t hours = 0;
+  static uint32_t minutes = 0;
+  static uint32_t seconds = 0;
+  static uint8_t Xposition;
+  if (listnow < 0) {listnow = 0;}
+  if (listnow > 3) {listnow = 3;}
+  if (listnow == 3) {exitflag = 1;} else {exitflag = 0;}
+  if (timerSetFlag) {
+    if (totalSecondsTimer != 0) {
+      hours = totalSecondsTimer / 3600;
+      minutes = (totalSecondsTimer - (3600 * hours)) / 60;
+      seconds = (totalSecondsTimer - (3600 * hours) - (60 * minutes));
+    }
+  }
+  if (!flag30) {
+    flag30 = !flag30;
+    tft.fillScreen(purple); //фиолетовый
+    tft.fillRoundRect(3, 3, 154, 11, 5, gold); //золотой
+    drawString(70, 5, "Timer", purple);
+    drawString(20, 30, "Hours:minutes:seconds", gold);
+  }
+  if (!flag31) {
+    flag31 = !flag31;
+    if (changetimeflag) {
+        drawString(2, 45, "*", gold, purple);
+      } else {
+        drawString(2, 45, "*", purple, purple);
+      }
+      tft.setTextSize(3);
+      drawString(15, 45, ((hours < 10) ? "0" : "") + String(hours), (Xposition == 0 && listnow == 0) ? TFT_GREEN : gold, purple);
+      drawString(47, 45, ":", gold, purple);
+      drawString(63, 45, ((minutes < 10) ? "0" : "") + String(minutes), (Xposition == 1 && listnow == 0) ? TFT_GREEN : gold, purple);
+      drawString(94, 45, ":", gold, purple);
+      drawString(111, 45, ((seconds < 10) ? "0" : "") + String(seconds), (Xposition == 2 && listnow == 0) ? TFT_GREEN : gold, purple);
+      tft.setTextSize(1);
+      if (timerSetFlag == 0) {
+      drawString(70, 75, "Set timer", gold, (listnow == 1) ? TFT_GREEN : purple);
+      } else {
+        drawString(70, 75, "Stop timer", gold, (listnow == 1) ? TFT_GREEN : purple);
+      }
+      drawString(70, 90, "Reset timer", gold, (listnow == 2) ? TFT_GREEN : purple);
+      drawString(13, 112, "Exit", gold, (listnow == 3) ? TFT_GREEN : purple);
+    }
+  if (listBefore != listnow) {
+    listBefore = listnow;
+    needToRedrawTimer = 1;
+  }
+  if (millis() - lastpresstimer1 > 500) {
+    if (pressnow == 2 && listnow == 0) {
+      needToRedrawTimer = 1;
+      if (Xposition != 0) {
+      Xposition--;
+      }
+      lastpresstimer1 = millis();
+    }
+    if (pressnow == 4 && listnow == 0) {
+      needToRedrawTimer = 1;
+      if (Xposition != 2) {
+        Xposition++;
+      }
+      lastpresstimer1 = millis();
+    }
+    if (listnow == 0 && pressnow == 3) {
+      changetimeflag = !changetimeflag;
+      flag31 = 0;
+    }
+    if (changetimeflag == 1) {
+      listnow = listBefore;
+      if (pressnow == 1) {
+        lastpresstimer1 = millis();
+        needToRedrawTimer = 1;
+        switch (Xposition) {
+          case 0:
+          if (hours > 0) {hours--;}
+          break;
+          case 1:
+          if (minutes > 0) {minutes--;}
+          break;
+          case 2:
+          if (seconds > 0) {seconds--;}
+          break;
+        }
+      }
+      if (pressnow == 5) {
+        lastpresstimer1 = millis();
+        needToRedrawTimer = 1;
+        switch (Xposition) {
+          case 0:
+          if (hours < 59) {hours++;}
+          break;
+          case 1:
+          if (minutes < 59) {minutes++;}
+          break;
+          case 2:
+          if (seconds < 59) {seconds++;}
+          break;
+        }
+      }
+    }
+    if (pressnow == 3 && listnow == 1) {
+      lastpresstimer1 = millis();
+      needToRedrawTimer = 1;
+      if (timerSetFlag == 0) {
+      timerSetFlag = 1;
+      totalSecondsTimer = (3600 * hours) + (60 * minutes) + seconds;
+      } else {
+        timerSetFlag = 0;
+      }
+    }
+    if (pressnow == 3 && listnow == 2) {
+      lastpresstimer1 = millis();
+      needToRedrawTimer = 1;
+      if (!timerSetFlag) {
+        hours = 0;
+        minutes = 0;
+        seconds = 0;
+        totalSecondsTimer = 0;
+      }
+    }
+  }
+  if (exitflag == 1 && pressnow == 3) {
+    exitFunc();
+    ZeroFlags();
+  }
+  if (needToRedrawTimer) {
+    flag31 = 0;
+    needToRedrawTimer = 0;
+  }
+}
+void Stopwatch() {}
 void loop()
 {
   esp_task_wdt_reset();
+  Serial.println("task stack in begin loop:" + String(uxTaskGetStackHighWaterMark(NULL)));
   yield();
   // DEBUG("LIST");
   opros();
   server.handleClient();
   static uint32_t lastFunctionCall = 0;
-  if (millis() - lastFunctionCall > 5000)
+  if (millis() - lastFunctionCall > 7000)
   {
     Serial.println("WARNING: Function timeout!");
     selectorfunc = 0;
+    exitFunc();
     clearArrLen();
     ZeroFlags();
     tft.init();
     lastFunctionCall = millis();
   }
+    lastFunctionCall = millis();
+  static uint32_t TimerAppMillis;
+  if (timerSetFlag) {
+    if (millis() - TimerAppMillis >= 1000) {
+      TimerAppMillis = millis();
+      if (totalSecondsTimer > 0) {
+      totalSecondsTimer--;
+      needToRedrawTimer = 1;
+      }
+    }
+    if (totalSecondsTimer == 0) {
+      timerSetFlag = 0;
+      while (pressnow == 0) {
+        static uint32_t animtmr;
+        opros();
+        static bool state;
+        if (millis() - animtmr > 200) {
+        tft.fillScreen((state == 0) ? TFT_WHITE : TFT_RED);
+        tft.setTextFont(2);
+        tft.setTextSize(2);
+        drawString(3, 50, "The timer", (state == 1) ? TFT_WHITE : TFT_RED);
+        drawString(3, 70, "went off!", (state == 1) ? TFT_WHITE : TFT_RED);
+        tft.setTextFont(1);
+        tft.setTextSize(1);
+        drawString(7, 112, "press any button for exit", TFT_BLACK);
+        state = !state;
+        }
+      }
+      ZeroFlags();
+    }
+  }
   switch (selectorfunc)
   {
   case 0:
     mainmenu();
-    anim();
+    //anim();
     break;
   case 1:
     Functions();
-    anim();
+    //anim();
     break;
   case 2:
     Settings();
-    anim();
+    //anim();
     break;
   case 3:
-    FileManager();
-    anim();
+    K_File();
     break;
   case 4:
-    anim();
     break;
   case 5:
     radio433func();
@@ -3657,7 +4880,7 @@ void loop()
     IRfunc();
     break;
   case 7:
-    RFIDfunc();
+    TimerAndStopwatchMenu();
     break;
   case 8:
     Wififunc();
@@ -3697,8 +4920,17 @@ void loop()
     break;
   case 20:
     changeUI();
-  }
-  lastFunctionCall = millis();
+    break;
+  case 21:
+    WIFIsettings();
+    break;
+  case 22:
+    Timer();
+    break;
+  case 23:
+    Stopwatch();
+    break;
+}
   if (beforetime != ttime)
   {
     beforetime = ttime;
@@ -3717,6 +4949,7 @@ void loop()
       }
     }
   }
+  Serial.println("task stack in end loop:" + String(uxTaskGetStackHighWaterMark(NULL)));
 }
 String selectFileWithExtension(String extension, String title)
 {
@@ -3733,7 +4966,7 @@ String selectFileWithExtension(String extension, String title)
   static int scrollOffset = 0;
   if (!initialized)
   {
-    tempCurrentPath = (extension == ".ir") ? "/ESP_EPTD/EPTD_IR/" : "/"; // старт сразу в нужной папке
+    tempCurrentPath = (extension == ".ir") ? "/ESP_EPTD/" : "/";
     tempCurrentPage = 0;
     selectedIndex = 0;
     scrollOffset = 0;
@@ -3749,7 +4982,7 @@ String selectFileWithExtension(String extension, String title)
   while (!exit)
   {
     static bool needToRedraw = 1;
-    if (tempObjects.empty()) // теперь пересканирует при каждом входе в папку
+    if (tempObjects.empty())
     {
       File root = SD.open(tempCurrentPath);
       if (tempCurrentPath != "/") {
@@ -3948,19 +5181,17 @@ String selectFileSimple(String extension, String prompt)
 
   if (filePath != "")
   {
-    // Подтверждение выбора
     int result = Dialog_message("File selected",
                                 "Selected:\n" + filePath + "\nUse this file?",
                                 2, "Yes", "No");
     if (result != 1)
     {
-      return ""; // Пользователь передумал
+      return "";
     }
   }
 
   return filePath;
 }
-
 void JPGViewer_process(String path)
 {
   opros();
@@ -4035,20 +5266,6 @@ void JPGViewer_process(String path)
     exitrequest = 1;
   }
 }
-int Xcurrentposition = 0;
-int Xbeforeposition = 0;
-int Ycurrentposition = 0;
-int Ybeforeposition = 0;
-bool needToRedrawAllLines = 0;
-bool needToRedrawOneLine = 0;
-int needToRedrawtwoLines[2];
-int currentVidimstr = 0;
-int beginNumStr = 0;
-int endNumStr = 0;
-int filestrposition = 0;
-std::vector<int> BeginsOfStr;
-int actionmenupos = 0;
-
 int utf8len(const String &str)
 {
   int len = 0;
@@ -4060,7 +5277,6 @@ int utf8len(const String &str)
   }
   return len;
 }
-
 String obrezat(const String &str, int maxChars)
 {
   int count = 0;
@@ -4078,7 +5294,6 @@ String obrezat(const String &str, int maxChars)
   }
   return str;
 }
-String textILO_srcpath = "";
 void replaceLineInFile(const char *path, size_t lineIndex, const String &newLine)
 {
   if (textFile)
@@ -4143,7 +5358,6 @@ void buildLineIndex(File file)
     }
   }
 }
-
 String utf8substring(const String &str, int charOffset)
 {
   int count = 0;
@@ -4161,7 +5375,6 @@ String utf8substring(const String &str, int charOffset)
   }
   return "";
 }
-
 void TextILO_process(String path)
 {
   opros();
@@ -4648,19 +5861,16 @@ bool copyFile(const String srcPath, const String dstPath)
     return false;
   }
 
-  const size_t BUFFER_SIZE = 512;
-  uint8_t buffer[BUFFER_SIZE];
   while (src.available())
   {
-    size_t bytesRead = src.read(buffer, BUFFER_SIZE);
-    dst.write(buffer, bytesRead);
+    size_t bytesRead = src.read(buffer1, BUFFER_SIZE);
+    dst.write(buffer1, bytesRead);
   }
 
   src.close();
   dst.close();
   return true;
 }
-
 void FileExec(String path)
 {
   String extension = path.substring(path.lastIndexOf("."));
@@ -4680,7 +5890,7 @@ void FileExec(String path)
   }
   else if (extension == ".wav")
   {
-    sound.setVolume(0.01f); // 40% громкости, подбери на слух
+    sound.setVolume(0.1f);
     while(exitrequest == 0) {
       ESPAV(path);
     }
@@ -4691,15 +5901,147 @@ void FileExec(String path)
     exitFunc();
   }
 }
-// real 388364ms exp 194181ms
-void FileManager()
+static String getExtLower(const String& name) {
+  int dot = name.lastIndexOf('.');
+  if (dot < 0 || dot == (int)name.length() - 1) return "";
+  String ext = name.substring(dot + 1);
+  ext.toLowerCase();
+  return ext;
+}
+static void sortObjects(int mode) {
+  if (Objects.empty()) return;
+
+  std::vector<int> idx(Objects.size());
+  for (size_t i = 0; i < idx.size(); i++) idx[i] = (int)i;
+
+  std::sort(idx.begin(), idx.end(), [&](int a, int b) {
+    bool aDir = (Object_types[a] == 'D');
+    bool bDir = (Object_types[b] == 'D');
+    if (aDir != bDir) return aDir;
+
+    String na = Objects[a]; na.toLowerCase();
+    String nb = Objects[b]; nb.toLowerCase();
+
+    switch (mode) {
+      case SORT_NAME_ASC:  return na < nb;
+      case SORT_NAME_DESC: return na > nb;
+      case SORT_EXT_ASC: {
+        String ea = getExtLower(Objects[a]);
+        String eb = getExtLower(Objects[b]);
+        if (ea == eb) return na < nb;
+        return ea < eb;
+      }
+      case SORT_EXT_DESC: {
+        String ea = getExtLower(Objects[a]);
+        String eb = getExtLower(Objects[b]);
+        if (ea == eb) return na < nb;
+        return ea > eb;
+      }
+    }
+    return false;
+  });
+
+  std::vector<String> newObj(Objects.size());
+  std::vector<char>   newTyp(Object_types.size());
+  for (size_t i = 0; i < idx.size(); i++) {
+    newObj[i] = Objects[idx[i]];
+    newTyp[i] = Object_types[idx[i]];
+  }
+  Objects.swap(newObj);
+  Object_types.swap(newTyp);
+  flag10 = false;
+  //flag11 = false;
+  flag12 = false;
+  flag13 = false;
+  flag14 = false;
+  currentPage = 0;
+  listnow    = 1;
+  lastPage   = -1;
+}
+void drawSortMenu() {
+  const int ITEMS = 4;
+  const char* labels[ITEMS] = { "Name A-Z", "Name Z-A", "Ext A-Z", "Ext Z-A" };
+
+  static bool drawn   = false;
+  static int  lastPos = -1;
+
+  if (!drawn) {
+    tft.fillRect(15, 25, 130, 75, 0xCE79);
+    tft.drawRect(15, 25, 130, 75, TFT_BLACK);
+    tft.drawRect(16, 26, 128, 73, TFT_BLACK);
+    drawString(55, 28, "SORT", TFT_BLACK);
+    tft.drawFastHLine(16, 37, 128, TFT_BLACK);
+    drawn   = true;
+    lastPos = -1;
+  }
+
+  if (lastPos != sortMenuPos) {
+    for (int i = 0; i < ITEMS; i++) {
+      int y = 40 + i * 12;
+      tft.fillRect(18, y, 124, 11, 0xCE79);
+      if (i == sortMenuPos)
+        tft.fillRectHGradient(18, y, 124, 11, TFT_GREEN, TFT_OLIVE);
+      drawString(22, y + 2, labels[i], TFT_BLACK);
+    }
+    lastPos = sortMenuPos;
+  }
+
+  if (millis() - sortMenuTimer > 300) {
+    if (pressnow == 5) { sortMenuTimer = millis(); sortMenuPos = (sortMenuPos + 1) % ITEMS; lastPos = -1; }
+    if (pressnow == 1) { sortMenuTimer = millis(); sortMenuPos = (sortMenuPos - 1 + ITEMS) % ITEMS; lastPos = -1; }
+    if (pressnow == 3) {
+      sortMenuTimer = millis();
+      sortObjects(sortMenuPos);
+      sortMenuActive = false;
+        sortMenuCooldown = true;
+  lastpresstimer1  = millis();
+      drawn = false; lastPos = -1;
+    }
+    if (pressnow == 2) {
+      sortMenuTimer = millis();
+      sortMenuActive = false;
+      drawn = false; lastPos = -1;
+        sortMenuCooldown = true;
+  lastpresstimer1  = millis();
+      flag13 = false;
+      flag14 = false;
+    }
+  }
+}
+void K_File()
 {
-  std::vector<char> Object_types = {};
   const uint8_t NUM_OF_OBJECTS_IN_PAGE = 7;
   static int numOfObjects = 0;
   static int countOfPages = 1;
-
   static String prevPath = "";
+if (pressnow == 1 && !sortMenuActive
+    && listnow == 0 && currentPage == 0
+    && numOfObjects > 0
+    && explorer == 1
+    && millis() - lastpresstimer1 > 500)
+{
+  lastpresstimer1 = millis();
+  sortMenuActive  = true;
+  sortMenuPos     = 0;
+  sortMenuTimer   = millis();
+  listnow         = 1;
+  return;
+}
+if (sortMenuCooldown) {
+  if (pressnow == 0) {
+    sortMenuCooldown = false;
+  } else {
+    statusBar();
+    yield();
+    return;
+  }
+}
+  if (sortMenuActive) {
+  drawSortMenu();
+  statusBar();
+  yield();
+  return;
+}
   if (currentPath != prevPath)
   {
     Objects.clear();
@@ -4736,7 +6078,7 @@ void FileManager()
       if (fileName.length() > 0 && fileName[0] != '.')
       {
         Objects.push_back(fileName);
-        Object_types.push_back(file.isDirectory() ? 'D' : 'F'); // заодно поправил местами на привычную нотацию D/F
+        Object_types.push_back(file.isDirectory() ? 'D' : 'F');
         numOfObjects++;
       }
       file = root.openNextFile();
@@ -4809,7 +6151,7 @@ void FileManager()
   if (!flag10)
   {
     tft.fillRectHGradient(0, 0, TFT_HEIGHT, 14, 0x030E, 0x55BF);
-    drawString(35, 3, "File Manager", TFT_BLACK);
+    drawString(35, 3, "K-File", TFT_BLACK);
     tft.drawFastHLine(0, 14, TFT_HEIGHT, TFT_BLACK);
     String displayPath = currentPath;
     if (displayPath.length() > 28)
@@ -4944,13 +6286,11 @@ void FileManager()
       static int position;
       static int last_position;
       static bool flag_fileinfo = false;
-      now = rtc.now();
-      date_and_time();
       joystick();
       if (position < 0)
         position = 0;
-      if (position > 3)
-        position = 3;
+      if (position > 4)
+        position = 4;
       if (!flag32)
       {
         last_position = 0;
@@ -4976,15 +6316,16 @@ void FileManager()
         drawString(25, 51, "Delete this", BLACK);
         drawString(25, 62, "Replace this", BLACK);
         drawString(25, 73, "Rename this", BLACK);
+        drawString(25, 84, "Calculate CRC32", BLACK);
         String fullFilePath = normalizePath(currentPath + "/" + Objects[listnow - 1 + (7 * currentPage)]);
         File file = SD.open(fullFilePath);
-        drawString(25, 84, "Size:" + String(file.size() / 1024) + "KB", BLACK);
+        drawString(25, 95, "Size:" + String(file.size() / 1024) + "KB", BLACK);
         time_t lastwrite = file.getLastWrite();
         struct tm *timeinfo = localtime(&lastwrite);
         char buffer[64];
         strftime(buffer, sizeof(buffer), "%Y-%m-%d", timeinfo);
-        drawString(25, 95, "Writed:" + String(buffer), BLACK);
-        drawString(25, 106, "Directory:" + String(file.isDirectory() ? "yes" : "no"), BLACK);
+        drawString(25, 106, "Writed:" + String(buffer), BLACK);
+        drawString(25, 117, "Directory:" + String(file.isDirectory() ? "yes" : "no"), BLACK);
         file.close();
         flag16 = 1;
         flag_fileinfo = true;
@@ -5044,7 +6385,7 @@ void FileManager()
           break;
         case 1:
         {
-          bool isDir = file1.isDirectory(); // проверяем ДО close()
+          bool isDir = file1.isDirectory();
           file1.close();
           if (isDir)
           {
@@ -5089,7 +6430,7 @@ void FileManager()
           explorer = 1;
           break;
         case 3:
-          file1.close();
+          {file1.close();
           keyboardActive = 1;
           String newName = keyboard("Name...");
           int indx = fullFilePath1.lastIndexOf("/");
@@ -5114,7 +6455,24 @@ void FileManager()
           numOfObjects = 0;
           std::vector<String>().swap(Objects);
           std::vector<char>().swap(Object_types);
-          break;
+          break;}
+        case 4:
+          String fullFilePath2 = normalizePath(currentPath + "/" + Objects[listnow - 1 + (7 * currentPage)]);
+          uint8_t buffer[256];
+          CRC32 crc;
+          while (file1.available()) {
+             size_t len = file1.read(buffer, sizeof(buffer));
+             if (len == 0) break;
+             crc.add(buffer, len);
+             yield();
+          }
+          char result[9];
+          snprintf(result, sizeof(result), "%08lX", (unsigned long)crc.calc());
+          Dialog_message("CRC32 Result", String(result), 0);
+          ZeroFlags();
+          explorer = 1;
+          file1.close();
+        break;
         }
       }
     }
@@ -5358,7 +6716,7 @@ String keyboard(String hintText, String srcText)
       selectorY = 0;
     if (!flag33)
     {
-      text = srcText; // предзаполняем — раньше игнорировался параметр
+      text = srcText;
       tft.fillScreen(tft.color24to16(0xDED35C));
       flag33 = true;
     }
@@ -5569,7 +6927,10 @@ String keyboard(String hintText, String srcText)
       flag34 = false;
     }
   }
+  selectorX = 0;
+  selectorY = 0;
   return text;
+
 }
 void anim()
 {
@@ -5824,7 +7185,9 @@ void opros()
   date_and_time();
   joystick();
   battery_voltage();
-
+  if (OPS_FLAG) {
+    OPWD.handleClient();
+  }
   if (pressnow == 0)
   {
     flagpress = 0;
@@ -5835,14 +7198,12 @@ void opros()
     flagpress = 1;
     lastpress = millis();
     listnow += 1;
-    Serial.println(listnow);
   }
   else if (pressnow == 1 && flagpress == 0 /* && millis() - lastpress > 400*/)
   {
     flagpress = 1;
     lastpress = millis();
     listnow -= 1;
-    Serial.println(listnow);
   }
   if (listnow <= 0)
   {
@@ -5896,30 +7257,35 @@ void date_and_time()
 void joystick()
 {
   uint16_t analogsignal = analogRead(pinjoystick);
-  if (analogsignal > 1350 && analogsignal < 1580)
+  if (analogsignal > 1280 && analogsignal < 1580)
   {
     lastpress = millis();
     pressnow = 1;
+    //lastpresstimer1 = millis();
   }
-  else if (analogsignal > 1600 && analogsignal < 2200)
+  else if (analogsignal > 1600 && analogsignal < 2000)
   {
     lastpress = millis();
     pressnow = 2;
+    //lastpresstimer1 = millis();
   }
-  else if (analogsignal > 1000 && analogsignal < 1320)
+  else if (analogsignal > 1000 && analogsignal < 1270)
   {
     pressnow = 3;
     lastpress = millis();
+    //lastpresstimer1 = millis();
   }
   else if (analogsignal > 3200 && analogsignal < 5000)
   {
     pressnow = 4;
     lastpress = millis();
+    //lastpresstimer1 = millis();
   }
   else if (analogsignal > 2200 && analogsignal < 2800)
   {
     pressnow = 5;
     lastpress = millis();
+    //lastpresstimer1 = millis();
   }
   else
   {
