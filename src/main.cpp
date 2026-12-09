@@ -394,7 +394,6 @@ void IRfunc();
 void TimerAndStopwatchMenu();
 void Wififunc();
 void applyWiFiMode();
-void bluetoothfunc();
 void nrf24l01func();
 void ZeroFlags();
 void drawJpeg(const char *filename, int xpos, int ypos);
@@ -1646,6 +1645,7 @@ void WIFIsettings() {
         Dialog_message("Error", "Credential is empty", 0);
         ZeroFlags();
         WIFIsettings();
+        return;
       }
       tft.fillScreen(TFT_WHITE);
       drawBoards();
@@ -1879,7 +1879,7 @@ void WIFIsettings() {
           tft.drawCentreString("CoNnEcToR InFoRmAtIoN", 80, 2, 1);
           flag8 = !flag8;
             }
-            if (WiFi.status() != WL_CONNECTED) {
+            if ((wifimode == 0 && WiFi.status() != WL_CONNECTED) || (wifimode == 1 && WiFi.softAPIP() == IPAddress(0,0,0,0))) {
               Dialog_message("connection is missing", "The connection data is missing or the data is incorrect", 0);
               exitrequest = 1;
               ZeroFlags();
@@ -1889,8 +1889,8 @@ void WIFIsettings() {
               drawString(10, 24, "BSSID: " + WiFi.BSSIDstr(), tft.color24to16(0xFEFAE0));
               drawString(10, 35, "password: " + password, tft.color24to16(0xFEFAE0));
               drawString(10, 46, "my MAC: " + WiFi.macAddress(), tft.color24to16(0xFEFAE0));
-              drawString(10, 57, "local IP: " + WiFi.localIP().toString(), tft.color24to16(0xFEFAE0));
-              drawString(10, 68, "GatewayIP: " + WiFi.gatewayIP().toString(), tft.color24to16(0xFEFAE0));
+              drawString(10, 57, "local IP: " + ((wifimode == 1) ? WiFi.softAPIP().toString() : WiFi.localIP().toString()), tft.color24to16(0xFEFAE0));
+              drawString(10, 68, "GatewayIP: " + ((wifimode == 1) ? WiFi.softAPIP().toString() : WiFi.gatewayIP().toString()), tft.color24to16(0xFEFAE0));
               drawString(10, 79, "subnetMask: " + WiFi.subnetMask().toString(), tft.color24to16(0xFEFAE0));
               drawString(10, 90, "DNS: " + WiFi.dnsIP().toString(), tft.color24to16(0xFEFAE0));
               flag9 = !flag9;
@@ -2158,9 +2158,9 @@ void drawBoards(int colorA, int colorB)
 }
 void Functions()
 {
-  if (listnow > 6)
-    listnow = 6;
-  if (listnow == 6)
+  if (listnow > 5)
+    listnow = 5;
+  if (listnow == 5)
     exitflag = 1;
   else
     exitflag = 0;
@@ -2176,16 +2176,14 @@ void Functions()
     lengthOfString[1] = 12;
     lengthOfString[2] = 15;
     lengthOfString[3] = 5;
-    lengthOfString[4] = 9;
-    lengthOfString[5] = 8;
+    lengthOfString[4] = 8;
     drawSelector();
     drawString(80, 13, "Functions", BLACK, BACKGROUND_COLOR);
     drawString(13, 13, "433 Radio", BLACK, BACKGROUND_COLOR);
     drawString(13, 24, "IR rec/trans", BLACK, BACKGROUND_COLOR);
     drawString(13, 35, "Timer/Stopwatch", BLACK, BACKGROUND_COLOR);
     drawString(13, 46, "Wi-Fi", BLACK, BACKGROUND_COLOR);
-    drawString(13, 57, "BlueTooth", BLACK, BACKGROUND_COLOR);
-    drawString(13, 68, "nrf24l01", BLACK, BACKGROUND_COLOR);
+    drawString(13, 57, "nrf24l01", BLACK, BACKGROUND_COLOR);
     drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
     flag4 = 1;
   }
@@ -2215,9 +2213,6 @@ void Functions()
       ZeroFlags();
       break;
     case 4:
-      selectorfunc = 9;
-      break;
-    case 5:
       selectorfunc = 10;
       break;
     }
@@ -3286,7 +3281,7 @@ void Settings()
     drawString(13, 68, "Calibrate keyboard", BLACK, BACKGROUND_COLOR);
     drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
     drawString(55, 57, strbatteryVoltage, BLACK, BACKGROUND_COLOR);
-    drawString(13, 101, WiFi.localIP().toString(), BLACK, BACKGROUND_COLOR);
+    drawString(13, 101, ((wifimode == 1) ? WiFi.softAPIP().toString() : WiFi.localIP().toString()), BLACK, BACKGROUND_COLOR);
     flag11 = 1;
   }
   if (listBefore != listnow)
