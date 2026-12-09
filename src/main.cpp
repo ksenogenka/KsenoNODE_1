@@ -1704,6 +1704,9 @@ void WIFIsettings() {
       }
     }
     if (listnow == 2) {
+      String previousSSID = ssid;
+      String previousPassword = password;
+      String previousCredentials = WIFICRED;
       keyboardActive = 1;
       flag33 = false;
       ssid = keyboard((wifimode == 1) ? "enter AP name" : "enter Wi-Fi SSID");
@@ -1714,6 +1717,9 @@ void WIFIsettings() {
       password = keyboard((wifimode == 1) ? "enter AP pass" : "enter Wi-Fi pass");
       WIFICRED = ssid + "|" + password + "|";
       if (ssid.length() == 0 || WIFICRED.length() > 35 || (wifimode == 1 && password.length() < 8)) {
+        ssid = previousSSID;
+        password = previousPassword;
+        WIFICRED = previousCredentials;
         Dialog_message("Invalid credentials", "Name/pass too long or invalid AP password", 0);
       } else {
         eepromseve();
@@ -1919,6 +1925,9 @@ void WIFIsettings() {
       int selectedMode = Dialog_message("Wi-Fi mode", "Choose network mode", 2, "Client", "AP");
       if (selectedMode == 1 || selectedMode == 2) {
         byte oldMode = wifimode;
+        String oldSSID = ssid;
+        String oldPassword = password;
+        String oldCredentials = WIFICRED;
         byte newMode = (selectedMode == 2) ? 1 : 0;
         if (newMode != oldMode) {
           wifimode = newMode;
@@ -1933,6 +1942,9 @@ void WIFIsettings() {
           WIFICRED = ssid + "|" + password + "|";
           if (ssid.length() == 0 || WIFICRED.length() > 35 || (wifimode == 1 && password.length() < 8)) {
             wifimode = oldMode;
+            ssid = oldSSID;
+            password = oldPassword;
+            WIFICRED = oldCredentials;
             Dialog_message("Invalid credentials", "Mode not changed; check name and password", 0);
           } else {
             eepromseve();
