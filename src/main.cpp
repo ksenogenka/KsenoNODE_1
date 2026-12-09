@@ -3993,43 +3993,36 @@ void Diagnostics()
       if (listnow == 0)
       {
         diag_preset = 0;
-        diagnostic_process(0);
         selectorfunc = 12;
       }
       if (listnow == 1)
       {
         diag_preset = 1;
-        diagnostic_process(1);
         selectorfunc = 12;
       }
       if (listnow == 2)
       {
         diag_preset = 2;
-        diagnostic_process(2);
         selectorfunc = 12;
       }
       if (listnow == 3)
       {
         diag_preset = 3;
-        diagnostic_process(3);
         selectorfunc = 12;
       }
       if (listnow == 4)
       {
         diag_preset = 4;
-        diagnostic_process(4);
         selectorfunc = 12;
       }
       if (listnow == 5)
       {
         diag_preset = 5;
-        diagnostic_process(5);
         selectorfunc = 12;
       }
       if (listnow == 6)
       {
         diag_preset = 6;
-        diagnostic_process(6);
         selectorfunc = 12;
       }
     }
@@ -4506,7 +4499,8 @@ void diagnostic_process(uint8_t preset)
 }
 int Dialog_message(const String title, const String message, int num_of_selections, const String sel1, const String sel2, const String sel3)
 {
-  int selected_item = 0;
+  if (num_of_selections < 0 || num_of_selections > 3) return 0;
+
   tft.fillRect(15, 15, TFT_HEIGHT - 30, TFT_WIDTH - 30, 0x9CF3);
   tft.drawRect(15, 15, TFT_HEIGHT - 30, TFT_WIDTH - 30, 0x0000);
   tft.setTextColor(0xB596);
@@ -4516,97 +4510,93 @@ int Dialog_message(const String title, const String message, int num_of_selectio
   tft.setTextColor(TFT_BLACK);
   drawJpeg("/ESP_EPTD/EPTD_ICONS/Dialog_Message/znak_voprosa.jpg", 24, 40);
 
+  // Wait for the button that opened the dialog to be released.
+  uint32_t releaseTimer = millis();
+  while (pressnow != 0 && millis() - releaseTimer < 1000) {
+    opros();
+    yield();
+    delay(10);
+  }
+
   uint32_t dialogStartTime = millis();
   const uint32_t DIALOG_TIMEOUT = 30000;
-  if (num_of_selections == 0)
-  {
-    while (millis() - dialogStartTime < 5000)
-    {
+
+  if (num_of_selections == 0) {
+    while (millis() - dialogStartTime < 2500) {
       opros();
+      if (pressnow != 0 && flagpress == 0) {
+        flagpress = 1;
+        lastpresstimer1 = millis();
+        return 0;
+      }
       yield();
-      delay(50);
+      delay(20);
     }
     return 0;
   }
-  if (num_of_selections == 1)
-  {
-    tft.drawRect(55, 95, 50, 12, 0x000000);
-    tft.drawString(sel1, 57, 87);
-  }
-  else if (num_of_selections == 2)
-  {
-    tft.drawRect(40, 95, 40, 12, 0x000000);
-    tft.drawString(sel1, 42, 95);
-    tft.drawRect(85, 95, 40, 12, 0x000000);
-    tft.drawString(sel2, 87, 95);
-  }
-  else if (num_of_selections == 3)
-  {
-    tft.drawRect(35, 95, 30, 12, 0x000000);
-    tft.drawString(sel1, 37, 95);
-    tft.drawRect(68, 95, 30, 12, 0x000000);
-    tft.drawString(sel2, 70, 95);
-    tft.drawRect(101, 95, 30, 12, 0x000000);
-    tft.drawString(sel3, 103, 95);
-  }
-  while (true)
-  {
-    yield();
-    opros();
-    if (millis() - dialogStartTime > DIALOG_TIMEOUT)
-    {
-      Serial.println("Dialog timeout!");
-      return 0;
-    }
 
-    if (millis() - lastpresstimer1 > 300)
-    {
-      if (num_of_selections == 1 && pressnow == 3 && flagpress == 0)
-      {
+  int selected_item = 0;
+  auto drawOptions = [&]() {
+    const int y = 95;
+    if (num_of_selections == 1) {
+      tft.fillRect(55, y, 50, 12, 0x9CF3);
+      tft.fillRect(55, y, 50, 12, 0x0014);
+      tft.drawRect(55, y, 50, 12, TFT_BLACK);
+      tft.setTextColor(TFT_WHITE, 0x0014);
+      tft.drawString(sel1, 57, y);
+    } else if (num_of_selections == 2) {
+      const int xs[2] = {40, 85};
+      const String labels[2] = {sel1, sel2};
+      for (int i = 0; i < 2; i++) {
+        uint16_t bg = (selected_item == i) ? 0x0014 : 0x9CF3;
+        uint16_t fg = (selected_item == i) ? TFT_WHITE : TFT_BLACK;
+        tft.fillRect(xs[i], y, 40, 12, bg);
+        tft.drawRect(xs[i], y, 40, 12, TFT_BLACK);
+        tft.setTextColor(fg, bg);
+        tft.drawString(labels[i], xs[i] + 2, y);
+      }
+    } else {
+      const int xs[3] = {35, 68, 101};
+      const String labels[3] = {sel1, sel2, sel3};
+      for (int i = 0; i < 3; i++) {
+        uint16_t bg = (selected_item == i) ? 0x0014 : 0x9CF3;
+        uint16_t fg = (selected_item == i) ? TFT_WHITE : TFT_BLACK;
+        tft.fillRect(xs[i], y, 30, 12, bg);
+        tft.drawRect(xs[i], y, 30, 12, TFT_BLACK);
+        tft.setTextColor(fg, bg);
+        tft.drawString(labels[i], xs[i] + 2, y);
+      }
+    }
+  };
+
+  drawOptions();
+  while (millis() - dialogStartTime < DIALOG_TIMEOUT) {
+    opros();
+    if (millis() - lastpresstimer1 > 180 && flagpress == 0) {
+      bool changed = false;
+      if (pressnow == 2 && selected_item > 0) {
+        selected_item--;
+        changed = true;
+      } else if (pressnow == 4 && selected_item < num_of_selections - 1) {
+        selected_item++;
+        changed = true;
+      } else if (pressnow == 3) {
         flagpress = 1;
         lastpresstimer1 = millis();
-        return 1;
+        return selected_item + 1;
       }
-      else if (num_of_selections == 2)
-      {
-        if (pressnow == 2 && flagpress == 0)
-        {
-          flagpress = 1;
-          lastpresstimer1 = millis();
-          return 1;
-        }
-        else if (pressnow == 4 && flagpress == 0)
-        {
-          flagpress = 1;
-          lastpresstimer1 = millis();
-          return 2;
-        }
-      }
-      else if (num_of_selections == 3)
-      {
-        if (pressnow == 2 && flagpress == 0)
-        {
-          flagpress = 1;
-          lastpresstimer1 = millis();
-          return 1;
-        }
-        else if (pressnow == 3 && flagpress == 0)
-        {
-          flagpress = 1;
-          lastpresstimer1 = millis();
-          return 2;
-        }
-        else if (pressnow == 4 && flagpress == 0)
-        {
-          flagpress = 1;
-          lastpresstimer1 = millis();
-          return 3;
-        }
+      if (changed) {
+        flagpress = 1;
+        lastpresstimer1 = millis();
+        drawOptions();
       }
     }
-
+    yield();
     delay(20);
   }
+
+  Serial.println("Dialog timeout!");
+  return 0;
 }
 void drawTextInDialog(String text)
 {
