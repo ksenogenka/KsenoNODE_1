@@ -1931,7 +1931,7 @@ void WIFIsettings() {
           keyboardActive = 1;
           password = keyboard((wifimode == 1) ? "enter AP pass" : "enter Wi-Fi pass");
           WIFICRED = ssid + "|" + password + "|";
-          if (ssid.length() == 0 || WIFICRED.length() > 35 || (wifimode == 1 && password.length() > 0 && password.length() < 8)) {
+          if (ssid.length() == 0 || WIFICRED.length() > 35 || (wifimode == 1 && password.length() < 8)) {
             wifimode = oldMode;
             Dialog_message("Invalid credentials", "Mode not changed; check name and password", 0);
           } else {
