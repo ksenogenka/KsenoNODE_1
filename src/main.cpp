@@ -2305,28 +2305,160 @@ void ZeroFlags()
 }*/
 void radio433func()
 {
-  if (flag12 == 0)
-  {
+  static uint8_t screenMode = 0; // 0=menu, 1=receive, 2=receive and log
+  static bool loraReady = false;
+  static String lastPacket = "";
+  static int lastPacketRssi = 0;
+  static float lastPacketSnr = 0.0f;
+  static uint32_t lastPacketCount = 0;
+
+  auto initLoRa = [&]() -> bool {
+    if (loraReady) return true;
+    digitalWrite(SDcs, HIGH);
+    digitalWrite(LoRacs, HIGH);
+    LoRa_spi.begin(14, 17, 13, LoRacs);
+    LoRa_spi.setDataMode(SPI_MODE0);
+    LoRa.setSPI(LoRa_spi);
+    LoRa.setPins(LoRacs, -1, LoRaDIO0);
+    if (!LoRa.begin(433E6)) return false;
+    LoRa.setSpreadingFactor(7);
+    LoRa.setSignalBandwidth(125E3);
+    LoRa.setCodingRate4(5);
+    LoRa.setTxPower(14);
+    loraReady = true;
+    return true;
+  };
+
+  if (screenMode == 0) {
+    if (listnow < 0) listnow = 0;
+    if (listnow > 3) listnow = 3;
+    exitflag = (listnow == 3);
+
+    if (!flag12) {
+      tft.fillScreen(0x24BAC0);
+      drawBoards();
+      drawSelector();
+      drawString(130, 13, "433 Radio", BLACK, BACKGROUND_COLOR);
+      drawString(13, 13, "Receive packets", BLACK, BACKGROUND_COLOR);
+      drawString(13, 24, "Send message", BLACK, BACKGROUND_COLOR);
+      drawString(13, 35, "Receive + save SD", BLACK, BACKGROUND_COLOR);
+      drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
+      flag12 = 1;
+    }
+
+    if (listBefore != listnow) {
+      listBefore = listnow;
+      flag12 = 0;
+    }
+
+    if (pressnow == 3 && flagpress == 0 && millis() - lastpresstimer1 > 300) {
+      flagpress = 1;
+      lastpresstimer1 = millis();
+
+      if (listnow == 3) {
+        if (loraReady) LoRa.idle();
+        screenMode = 0;
+        exitFunc();
+        flag12 = 0;
+        return;
+      }
+
+      if (!initLoRa()) {
+        Dialog_message("LoRa error", "SX1278 not detected. Check wiring and power.", 0);
+        ZeroFlags();
+        flag12 = 0;
+        return;
+      }
+
+      if (listnow == 0 || listnow == 2) {
+        screenMode = (listnow == 0) ? 1 : 2;
+        lastPacket = "";
+        lastPacketCount = 0;
+        if (screenMode == 2 && !SD.exists("/lora")) SD.mkdir("/lora");
+        LoRa.receive();
+        flag12 = 0;
+        ZeroFlags();
+        return;
+      }
+
+      if (listnow == 1) {
+        keyboardActive = 1;
+        flag33 = false;
+        String message = keyboard("LoRa message");
+        if (message.length() > 0) {
+          LoRa.idle();
+          LoRa.beginPacket();
+          LoRa.print(message);
+          bool sent = (LoRa.endPacket() == 1);
+          Dialog_message(sent ? "LoRa sent" : "LoRa error",
+                         sent ? "Message transmitted" : "Transmission failed", 0);
+        }
+        LoRa.receive();
+        ZeroFlags();
+        flag12 = 0;
+        return;
+      }
+    }
+
+    if (exitflag == 1 && pressnow == 3 && flagpress == 0) {
+      exitFunc();
+      flag12 = 0;
+    }
+    return;
+  }
+
+  if (!flag12) {
     tft.fillScreen(0x24BAC0);
     drawBoards();
-    drawString(130, 13, "433 Radio", BLACK, BACKGROUND_COLOR);
-    drawString(13, 13, "listening to the broadcast", BLACK, BACKGROUND_COLOR);
-    drawString(13, 24, "Broadcasting", BLACK, BACKGROUND_COLOR);
-    drawString(13, 35, "Record the broadcast on SD card", BLACK, BACKGROUND_COLOR);
-    drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
+    drawString(130, 13, (screenMode == 1) ? "LoRa RX" : "LoRa RX + SD", BLACK, BACKGROUND_COLOR);
+    drawString(13, 24, "Waiting for packets...", BLACK, BACKGROUND_COLOR);
+    drawString(13, 112, "Left: back", BLACK, BACKGROUND_COLOR);
     flag12 = 1;
   }
-  if (listBefore != listnow)
-  {
-    listBefore = listnow;
-    flag12 = 0;
+
+  int packetSize = LoRa.parsePacket();
+  if (packetSize > 0) {
+    String packet = "";
+    while (LoRa.available()) packet += (char)LoRa.read();
+    lastPacket = packet;
+    lastPacketRssi = LoRa.packetRssi();
+    lastPacketSnr = LoRa.packetSnr();
+    lastPacketCount++;
+
+    if (screenMode == 2) {
+      File logFile = SD.open("/lora/rx.log", FILE_APPEND);
+      if (logFile) {
+        logFile.print("RSSI=");
+        logFile.print(lastPacketRssi);
+        logFile.print(" SNR=");
+        logFile.print(lastPacketSnr, 1);
+        logFile.print(" MSG=");
+        logFile.println(lastPacket);
+        logFile.close();
+      }
+    }
+
+    tft.fillRect(8, 24, 144, 84, 0x24BAC0);
+    drawString(13, 24, "Packets: " + String(lastPacketCount), BLACK, BACKGROUND_COLOR);
+    drawString(13, 35, "RSSI: " + String(lastPacketRssi) + " dBm", BLACK, BACKGROUND_COLOR);
+    drawString(13, 46, "SNR: " + String(lastPacketSnr, 1) + " dB", BLACK, BACKGROUND_COLOR);
+    drawString(13, 57, "Message:", BLACK, BACKGROUND_COLOR);
+    drawString(13, 68, lastPacket.substring(0, 21), BLACK, BACKGROUND_COLOR);
+    if (lastPacket.length() > 21) drawString(13, 79, lastPacket.substring(21, 42), BLACK, BACKGROUND_COLOR);
+    if (lastPacket.length() > 42) drawString(13, 90, lastPacket.substring(42, 63), BLACK, BACKGROUND_COLOR);
   }
-  if (exitflag == 1 && pressnow == 3 && flagpress == 0)
-  {
-    exitFunc();
+
+  if (pressnow == 2 && flagpress == 0 && millis() - lastpresstimer1 > 250) {
+    flagpress = 1;
+    lastpresstimer1 = millis();
+    LoRa.idle();
+    screenMode = 0;
+    listnow = 0;
+    ZeroFlags();
     flag12 = 0;
   }
 }
+
 void TimerAndStopwatchMenu()
 {
   if (listnow < 0) {listnow = 0;}
