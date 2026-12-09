@@ -1874,11 +1874,22 @@ void WIFIsettings() {
                 ZeroFlags();
               }
               if (pressnow == 3) {
-                String ssid = WiFi.SSID(Ycursor + (8 * page));
+                String previousSSID = ssid;
+                String previousPassword = password;
+                String previousCredentials = WIFICRED;
+                ssid = WiFi.SSID(Ycursor + (8 * page));
                 keyboardActive = 1;
-                String password = keyboard("enter password");
+                password = keyboard("enter password");
                 WIFICRED = ssid + "|" + password + "|";
-                eepromseve();
+                if (ssid.length() == 0 || WIFICRED.length() > 35) {
+                  ssid = previousSSID;
+                  password = previousPassword;
+                  WIFICRED = previousCredentials;
+                  Dialog_message("Invalid credentials", "This network name and password exceed the EEPROM limit", 0);
+                } else {
+                  eepromseve();
+                  Dialog_message("Saved", "Credentials saved. Select Reconnect to apply.", 0);
+                }
                 exitrequest = 1;
                 break;
               }
