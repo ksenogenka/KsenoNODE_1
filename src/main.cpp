@@ -472,7 +472,7 @@ const uint16_t LIGHT_GRAY = TFT_LIGHTGREY;
 const uint16_t MIDDLE_GRAY = 0x8410;
 const uint16_t DARK_GRAY = 0x4208;
 const uint16_t BACKGROUND_COLOR = 0x7BCF;
-const size_t BUF_FRAMES = 256;
+const size_t BUF_FRAMES = 1024;
 uint8_t raw[BUF_FRAMES * 4];
 int16_t out[BUF_FRAMES];
 const int EEPROM_SIZE = 512;
@@ -4352,80 +4352,86 @@ void diagnostic_process(uint8_t preset)
   } */
   if (preset == 4)
   {
-    if(!SD.exists("/temp/")) {
-      SD.mkdir("/temp");
-    }
+    if (!SD.exists("/temp/")) SD.mkdir("/temp");
+
     tft.fillScreen(0x0000);
     drawString(100, 24, "Diagnostic", WHITE, BACKGROUND_COLOR);
     drawString(13, 13, "test SD-card: Extended", WHITE, BACKGROUND_COLOR);
     tft.drawRect(13, 33, TFT_HEIGHT - 26, 15, TFT_RED);
     tft.drawRect(13, 52, TFT_HEIGHT - 26, 15, TFT_GREEN);
     tft.drawRect(13, 71, TFT_HEIGHT - 26, 15, TFT_BLUE);
-    //write test
     drawString(15, 37, "Write", WHITE, BLACK);
     drawString(15, 56, "Read", WHITE, BLACK);
-  drawString(15, 75, "Volume", WHITE, BLACK);
-  drawString(55, 75, String(SD.cardSize() / 1024 / 1024) + " MBytes", WHITE, BLACK);
-    int bestResult = 0;
-    int bestReadResult = 0;
-    int result;
-    int readResult;
+    drawString(15, 75, "Volume", WHITE, BLACK);
+    drawString(55, 75, String(SD.cardSize() / 1024 / 1024) + " MBytes", WHITE, BLACK);
+
+    const char *testPath = "/temp/sdtest.bin";
+    uint8_t testBuffer[1024];
+    for (size_t i = 0; i < sizeof(testBuffer); i++) testBuffer[i] = (uint8_t)(i & 0xFF);
+
+    uint32_t bestWriteKBs = 0;
+    uint32_t bestReadKBs = 0;
     File tempfile;
-    int readMassive = 262144;
-    for (int i = 0; i < 5; i++) {
-    if (SD.exists("/temp/sdtest.txt")) {
-      SD.remove("/temp/sdtest.txt");
+
+    // Measure writes in full blocks instead of issuing one-byte writes.
+    for (int run = 0; run < 5; run++) {
+      if (SD.exists(testPath)) SD.remove(testPath);
+      tempfile = SD.open(testPath, FILE_WRITE);
+      if (!tempfile) {
+        Dialog_message("SD error", "Cannot create benchmark file", 0);
+        exitFunc();
+        return;
+      }
+
+      uint32_t writtenBytes = 0;
+      uint32_t startTime = millis();
+      while (millis() - startTime < 500) {
+        size_t written = tempfile.write(testBuffer, sizeof(testBuffer));
+        writtenBytes += written;
+        if (written != sizeof(testBuffer)) break;
+        esp_task_wdt_reset();
+      }
+      tempfile.flush();
+      uint32_t elapsed = millis() - startTime;
+      tempfile.close();
+      if (elapsed == 0) elapsed = 1;
+
+      uint32_t writeKBs = (uint32_t)(((uint64_t)writtenBytes * 1000ULL) / elapsed / 1024ULL);
+      bestWriteKBs = max(bestWriteKBs, writeKBs);
+      tft.fillRect(80, 36, 55, 9, BLACK);
+      drawString(80, 36, String(bestWriteKBs) + "KB/s", WHITE, BLACK);
     }
-    tempfile = SD.open("/temp/sdtest.txt", FILE_APPEND);
-    uint32_t startAttemptTime = millis();
-    int durationAttempt = 500;
-    uint32_t writtenbytesW = 0;
-    while (millis() < startAttemptTime + durationAttempt) {
-      tempfile.write(0xA5);
-      writtenbytesW += 1;
+
+    // Read the actual file size and count bytes returned by read(), not read calls.
+    for (int run = 0; run < 5; run++) {
+      tempfile = SD.open(testPath, FILE_READ);
+      if (!tempfile) {
+        Dialog_message("SD error", "Cannot open benchmark file", 0);
+        SD.remove(testPath);
+        exitFunc();
+        return;
+      }
+
+      uint32_t readBytes = 0;
+      uint32_t startTime = millis();
+      while (tempfile.available()) {
+        size_t bytesRead = tempfile.read(testBuffer, sizeof(testBuffer));
+        if (bytesRead == 0) break;
+        readBytes += bytesRead;
+        esp_task_wdt_reset();
+      }
+      uint32_t elapsed = millis() - startTime;
+      tempfile.close();
+      if (elapsed == 0) elapsed = 1;
+
+      uint32_t readKBs = (uint32_t)(((uint64_t)readBytes * 1000ULL) / elapsed / 1024ULL);
+      bestReadKBs = max(bestReadKBs, readKBs);
+      tft.fillRect(80, 55, 55, 9, BLACK);
+      drawString(80, 56, String(bestReadKBs) + "KB/s", WHITE, BLACK);
     }
-    result = writtenbytesW / 1024 * (1000 / durationAttempt);
-    tempfile.close();
-    bestResult = max(bestResult, result);
-    tft.fillRect(80, 36, 45, 9, BLACK);
-    drawString(80, 36, String(bestResult) + "KB/s", WHITE, BLACK);
-  }
-  SD.remove("/temp/sdtest.txt");
-  //Read-test
-  for (int i = 0; i < 5; i++) {
-    tempfile = SD.open("/temp/sdtest.txt", FILE_WRITE);
-    uint8_t data[512];
-    for (int i = 0; i < 512; i++) {
-      data[i] = i & 0xFF;
-    }
-    uint32_t writtenbytesR = 0;
-    while(writtenbytesR < 262144) {
-      tempfile.write(data, sizeof(data));
-      writtenbytesR += sizeof(data);
-    }
-    tempfile.close();
-    tempfile = SD.open("/temp/sdtest.txt", FILE_READ);
-    uint32_t startReadTest = millis();
-    if (tempfile.size() > 100) {
-      uint32_t ReadedBytes = 0;
-      uint8_t anything[512];
-    while (tempfile.available()) {
-     tempfile.read(anything, sizeof(anything));
-     ReadedBytes++;
-    }
-  } else {
-    Dialog_message("error", "file size incorrect", 0);
-  }
-    uint32_t elapsedMs = millis() - startReadTest;
-    if (elapsedMs == 0) elapsedMs = 1;
-    readResult = (readMassive / 1024.0) / (elapsedMs / 1000.0);
-    bestReadResult = max(readResult, bestReadResult);
-    tft.fillRect(80, 56, 50, 9, TFT_BLACK);
-    drawString(80, 56, String(bestReadResult) + " KB/s", WHITE, BLACK);
-  }
-  tempfile.close();
-  SD.remove("/temp/sdtest.txt");
-  delay(3000);
+
+    SD.remove(testPath);
+    delay(1000);
     Dialog_message("Diagnostic", "Test completed", 0, "", "", "");
     selectorfunc = 0;
     exitFunc();
