@@ -1691,14 +1691,15 @@ void WIFIsettings() {
       while(wificredsfile.available()) {
         rawstr += wificredsfile.read();
       }
-      if (rawstr.indexOf("|") == -1 || rawstr.length() < 9) {
+      if (rawstr.indexOf("|") == -1 || rawstr.length() < 9 || rawstr.length() > 35) {
         Dialog_message("Invalid credential!", "The credentials do not contain the ' | ' separator or are too short.", 0);
         exitFunc();
         selectorfunc = 21;
         WIFIsettings();
       } else {
         credsParser(rawstr);
-        Dialog_message("Success!", "Network credentials have been entered; click the 'Reconnect' button.", 0);
+        eepromseve();
+        Dialog_message("Success!", "Network credentials have been saved; click the 'Reconnect' button.", 0);
         ZeroFlags();
         WIFIsettings();
       }
