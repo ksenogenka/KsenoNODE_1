@@ -2385,7 +2385,9 @@ void radio433func()
         keyboardActive = 1;
         flag33 = false;
         String message = keyboard("LoRa message");
-        if (message.length() > 0) {
+        if (message.length() > 200) {
+          Dialog_message("LoRa error", "Message is too long (max 200 chars)", 0);
+        } else if (message.length() > 0) {
           LoRa.idle();
           LoRa.beginPacket();
           LoRa.print(message);
@@ -4421,16 +4423,16 @@ void diagnostic_process(uint8_t preset)
     tft.fillScreen(0x0000);
     drawString(100, 13, "Diagnostic", WHITE, BACKGROUND_COLOR);
     drawString(13, 13, "testing Wi-Fi:", WHITE, BACKGROUND_COLOR);
-    drawString(13, 24, "Wi-Fi: ...", WHITE, BACKGROUND_COLOR);
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(ssid, password);
+    drawString(13, 24, (wifimode == 1) ? "Access Point: ..." : "Client: ...", WHITE, BACKGROUND_COLOR);
+    applyWiFiMode();
     int i = 0;
-    while (WiFi.status() != WL_CONNECTED && i < 10)
+    while (((wifimode == 0 && WiFi.status() != WL_CONNECTED) || (wifimode == 1 && WiFi.softAPIP() == IPAddress(0,0,0,0))) && i < 10)
     {
-      vTaskDelay(500);
+      vTaskDelay(pdMS_TO_TICKS(250));
       i++;
     }
-    if (WiFi.status() == WL_CONNECTED)
+    bool wifiReady = (wifimode == 0) ? (WiFi.status() == WL_CONNECTED) : (WiFi.softAPIP() != IPAddress(0,0,0,0));
+    if (wifiReady)
     {
       drawString(60, 24, "success", WHITE, BACKGROUND_COLOR);
       pass = true;
@@ -4440,18 +4442,6 @@ void diagnostic_process(uint8_t preset)
       drawString(60, 24, "failed", WHITE, BACKGROUND_COLOR);
       pass = false;
     }
-    // drawString(13, 35, "Bluetooth: ...", WHITE, BACKGROUND_COLOR);
-    // SerialBT.begin("ESP32", 0);
-    // uint16_t timer = millis();
-    // hile(millis() - timer < 30000) {
-    //   if (SerialBT.connected()) {
-    //    drawString(60, 35, "connected", WHITE, BACKGROUND_COLOR);
-    //     diag_flag4 = 1;
-    //    SerialBT.end();
-    //     break;
-    //   }
-    //  }
-    // if (diag_flag4 == 0) {
     //   drawString(60, 35, "failed", WHITE, BACKGROUND_COLOR);
     //   pass = false;
     // }
