@@ -393,6 +393,7 @@ void radio433func();
 void IRfunc();
 void TimerAndStopwatchMenu();
 void Wififunc();
+void applyWiFiMode();
 void bluetoothfunc();
 void nrf24l01func();
 void ZeroFlags();
@@ -1316,7 +1317,7 @@ void eepromsetup()
     DEUI = 0;
     EEPROM.write(0, 0);
   }
-  if (wifiValue >= 0 && wifiValue <= 2)
+  if (wifiValue <= 1)
   {
     wifimode = wifiValue;
   }
@@ -1560,23 +1561,46 @@ void setup()
   now = rtc.now();
   setSystemTime(now.year(), now.month(), now.day(), now.hour(), now.minute(), now.second());
   //testLuaApp();
-  WiFi.begin(ssid, password);
-  int attempts = 0;
-  while (WiFi.status() != WL_CONNECTED && attempts < 40)
-  {
-    attempts++;
+  applyWiFiMode();
+  if (wifimode == 0 && ssid.length() > 0) {
+    uint8_t attempts = 0;
+    while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+      esp_task_wdt_reset();
+      vTaskDelay(pdMS_TO_TICKS(250));
+      attempts++;
+    }
   }
   startSDServer();
 }
 void credsParser(String RAWstr) {
-  ssid = RAWstr.substring(0, RAWstr.indexOf("|"));
-  password = RAWstr.substring(RAWstr.indexOf("|") + 1, RAWstr.lastIndexOf("|"));
+  int firstSeparator = RAWstr.indexOf("|");
+  int lastSeparator = RAWstr.lastIndexOf("|");
+  if (firstSeparator < 0 || lastSeparator <= firstSeparator) return;
+  ssid = RAWstr.substring(0, firstSeparator);
+  password = RAWstr.substring(firstSeparator + 1, lastSeparator);
   WIFICRED = ssid + "|" + password + "|";
+}
+
+// The fixed EEPROM credential area stores credentials for the selected Wi-Fi mode.
+// Switching between Client and AP replaces this one credential pair.
+void applyWiFiMode() {
+  WiFi.disconnect(true, true);
+  delay(100);
+  if (wifimode == 1) {
+    WiFi.mode(WIFI_AP);
+    if (ssid.length() > 0) {
+      const char *apPassword = (password.length() >= 8) ? password.c_str() : nullptr;
+      WiFi.softAP(ssid.c_str(), apPassword);
+    }
+  } else {
+    WiFi.mode(WIFI_STA);
+    if (ssid.length() > 0) WiFi.begin(ssid.c_str(), password.c_str());
+  }
 }
 void WIFIsettings() {
     if (listnow < 0) {listnow = 0;}
-    if (listnow > 5) {listnow = 5;}
-    if (listnow == 5) {exitflag = 1;} else {exitflag = 0;}
+    if (listnow > 6) {listnow = 6;}
+    if (listnow == 6) {exitflag = 1;} else {exitflag = 0;}
     if (!flag1) {
       repairColor = TFT_DARKCYAN;
       tft.fillScreen(TFT_DARKCYAN);
@@ -1589,17 +1613,16 @@ void WIFIsettings() {
       lengthOfString[2] = 17;
       lengthOfString[3] = 15;
       lengthOfString[4] = 21;
+      lengthOfString[5] = 10;
       drawSelector();
       drawString(120, 13, "WIFI", BLACK, WHITE);
       drawString(13, 13, "Reconnect", BLACK, BACKGROUND_COLOR);
       drawString(13, 24, "Import CREDS from file", BLACK, BACKGROUND_COLOR);
-      drawString(13, 35, "Enter manually...", BLACK, BACKGROUND_COLOR);
+      drawString(13, 35, (wifimode == 1) ? "Set AP name/pass" : "Set Wi-Fi name/pass", BLACK, BACKGROUND_COLOR);
       drawString(13, 46, "Network scanner", BLACK, BACKGROUND_COLOR);
       drawString(13, 57, "Connector information", BLACK, BACKGROUND_COLOR);
-      drawString(13, 68, "Actual SSID:", BLACK, BACKGROUND_COLOR);
-      if (ssid.indexOf("-1") == -1) {
-      drawString(13, 79, ssid, BLACK, BACKGROUND_COLOR);
-      }
+      drawString(13, 68, String("Mode: ") + ((wifimode == 1) ? "Access Point" : "Client"), BLACK, BACKGROUND_COLOR);
+      drawString(13, 79, "SSID: " + ssid, BLACK, BACKGROUND_COLOR);
       drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
       flag2 = !flag2;
     }
@@ -1628,13 +1651,13 @@ void WIFIsettings() {
       drawBoards();
       tft.setTextSize(2);
       drawString(8, 40, "Connecting...", BLACK);
-      WiFi.disconnect();
-      WiFi.begin(ssid, password);
+      applyWiFiMode();
       uint32_t startconnecting = millis();
-      while (WiFi.status() != WL_CONNECTED && millis() - startconnecting < 5000) {
+      while (((wifimode == 0 && WiFi.status() != WL_CONNECTED) || (wifimode == 1 && WiFi.softAPIP() == IPAddress(0,0,0,0))) && millis() - startconnecting < 5000) {
         esp_task_wdt_reset();
+        vTaskDelay(pdMS_TO_TICKS(50));
       }
-      if (millis() - startconnecting > 5000) {
+      if ((wifimode == 0 && WiFi.status() != WL_CONNECTED) || (wifimode == 1 && WiFi.softAPIP() == IPAddress(0,0,0,0))) {
         tft.fillScreen(TFT_RED);
         drawBoards();
         drawString(13, 40, "Connect FAILED!", BLACK);
@@ -1642,7 +1665,7 @@ void WIFIsettings() {
         ZeroFlags();
         delay(1500);
       }
-      if (WiFi.status() == WL_CONNECTED) {
+      if ((wifimode == 0 && WiFi.status() == WL_CONNECTED) || (wifimode == 1 && WiFi.softAPIP() != IPAddress(0,0,0,0))) {
         tft.fillScreen(TFT_GREEN);
         drawBoards();
         drawString(13, 40, "CONNECTED!", BLACK);
@@ -1672,19 +1695,29 @@ void WIFIsettings() {
     if (listnow == 2) {
       keyboardActive = 1;
       flag33 = false;
-      ssid = keyboard("enter ssid");
+      ssid = keyboard((wifimode == 1) ? "enter AP name" : "enter Wi-Fi SSID");
       delay(500);
       opros();
       flag33 = false;
       keyboardActive = 1;
-      password = keyboard("enter pass");
+      password = keyboard((wifimode == 1) ? "enter AP pass" : "enter Wi-Fi pass");
       WIFICRED = ssid + "|" + password + "|";
-      eepromseve();
-      Dialog_message("Success!", "Network credentials have been entered; click the 'Reconnect' button.", 0);
+      if (ssid.length() == 0 || WIFICRED.length() > 35 || (wifimode == 1 && password.length() > 0 && password.length() < 8)) {
+        Dialog_message("Invalid credentials", "Name/pass too long or invalid AP password", 0);
+      } else {
+        eepromseve();
+        Dialog_message("Saved", "Credentials saved. Select Reconnect to apply.", 0);
+      }
       ZeroFlags();
       WIFIsettings();
     }
     if (listnow == 3) {
+      if (wifimode == 1) {
+        Dialog_message("Access Point", "Network scan requires Client mode. Switch mode first.", 0);
+        ZeroFlags();
+        WIFIsettings();
+        return;
+      }
       exitrequest = 0;
       while (!exitrequest) {
         static int Ycursor = 0;
@@ -1870,6 +1903,37 @@ void WIFIsettings() {
           }
         }
       }
+    }
+    if (listnow == 5) {
+      int selectedMode = Dialog_message("Wi-Fi mode", "Choose network mode", 2, "Client", "AP");
+      if (selectedMode == 1 || selectedMode == 2) {
+        byte oldMode = wifimode;
+        byte newMode = (selectedMode == 2) ? 1 : 0;
+        if (newMode != oldMode) {
+          wifimode = newMode;
+          keyboardActive = 1;
+          flag33 = false;
+          ssid = keyboard((wifimode == 1) ? "enter AP name" : "enter Wi-Fi SSID");
+          delay(300);
+          opros();
+          flag33 = false;
+          keyboardActive = 1;
+          password = keyboard((wifimode == 1) ? "enter AP pass" : "enter Wi-Fi pass");
+          WIFICRED = ssid + "|" + password + "|";
+          if (ssid.length() == 0 || WIFICRED.length() > 35 || (wifimode == 1 && password.length() > 0 && password.length() < 8)) {
+            wifimode = oldMode;
+            Dialog_message("Invalid credentials", "Mode not changed; check name and password", 0);
+          } else {
+            eepromseve();
+            applyWiFiMode();
+            Dialog_message("Wi-Fi mode", (wifimode == 1) ? "Access Point enabled" : "Client mode enabled", 0);
+          }
+        }
+      }
+      ZeroFlags();
+      flag2 = 0;
+      WIFIsettings();
+      return;
     }
     if (exitflag == 1 && flagpress == 0)
   {
@@ -2794,9 +2858,6 @@ void Wififunc()
         clearArrLen();
     }
   }
-void bluetoothfunc()
-{
-}
 void nrf24l01func()
 {
   if (diag_flag3 == 0)
@@ -3195,9 +3256,9 @@ void Settings()
 {
   if (listnow < 0)
     listnow = 0;
-  if (listnow > 8)
-    listnow = 8;
-  if (listnow == 8)
+  if (listnow > 6)
+    listnow = 6;
+  if (listnow == 6)
     exitflag = 1;
   else
     exitflag = 0;
@@ -3213,20 +3274,16 @@ void Settings()
     lengthOfString[1] = 10;
     lengthOfString[2] = 17;
     lengthOfString[3] = 9;
-    lengthOfString[4] = 5;
-    lengthOfString[5] = 8;
-    lengthOfString[6] = 11;
-    lengthOfString[7] = 18;
+    lengthOfString[4] = 11;
+    lengthOfString[5] = 18;
     drawSelector();
     drawString(13, 13, "Time&date", BLACK, BACKGROUND_COLOR);
     drawString(95, 13, "Settings", BLACK, BACKGROUND_COLOR);
     drawString(13, 24, "Wi-Fi mode", BLACK, BACKGROUND_COLOR);
     drawString(13, 35, "Battery and sleep", BLACK, BACKGROUND_COLOR);
-    drawString(13, 46, "BlueTooth", BLACK, BACKGROUND_COLOR);
-    drawString(13, 57, "Fonts", BLACK, BACKGROUND_COLOR);
-    drawString(13, 68, "changeUI", BLACK, BACKGROUND_COLOR);
-    drawString(13, 79, "Diagnostics", BLACK, BACKGROUND_COLOR);
-    drawString(13, 90, "Calibrate keyboard", BLACK, BACKGROUND_COLOR);
+    drawString(13, 46, "changeUI", BLACK, BACKGROUND_COLOR);
+    drawString(13, 57, "Diagnostics", BLACK, BACKGROUND_COLOR);
+    drawString(13, 68, "Calibrate keyboard", BLACK, BACKGROUND_COLOR);
     drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
     drawString(55, 57, strbatteryVoltage, BLACK, BACKGROUND_COLOR);
     drawString(13, 101, WiFi.localIP().toString(), BLACK, BACKGROUND_COLOR);
@@ -3263,20 +3320,20 @@ void Settings()
         selectorfunc = 15;
         setBatterySettings();
       }
-      if (listnow == 5)
+      if (listnow == 3)
       {
         clearArrLen();
         listnow = 0;
         selectorfunc = 20;
       }
-      if (listnow == 6)
+      if (listnow == 4)
       {
         clearArrLen();
         Diagnostics();
         listnow = 0;
         selectorfunc = 11;
       }
-      if (listnow == 7) {
+      if (listnow == 5) {
         exitrequest = 0;
         uint32_t timer = millis();
         while (millis() - timer < 20000) {
@@ -3298,7 +3355,6 @@ void Settings()
       }
     }
   }
-  anim();
   if (exitflag == 1 && pressnow == 3)
   {
     exitFunc();
@@ -3901,7 +3957,7 @@ void Diagnostics()
     drawString(13, 35, "Test IR", BLACK, BACKGROUND_COLOR);
     drawString(13, 46, "Test RFID", BLACK, BACKGROUND_COLOR);
     drawString(13, 57, "Test SD-card speed", BLACK, BACKGROUND_COLOR);
-    drawString(13, 68, "Test Wi-Fi and Bluetooth", BLACK, BACKGROUND_COLOR);
+    drawString(13, 68, "Test Wi-Fi", BLACK, BACKGROUND_COLOR);
     drawString(13, 79, "ESP32 info", BLACK, BACKGROUND_COLOR);
     drawString(13, 90, "Last reset reason: ", BLACK, BACKGROUND_COLOR);
     drawString(13, 101, String((esp_reset_reason() == 0) ? "UNKNOWN" :
@@ -4382,7 +4438,7 @@ void diagnostic_process(uint8_t preset)
   {
     tft.fillScreen(0x0000);
     drawString(100, 13, "Diagnostic", WHITE, BACKGROUND_COLOR);
-    drawString(13, 13, "testing Wi-Fi & Bluetooth:", WHITE, BACKGROUND_COLOR);
+    drawString(13, 13, "testing Wi-Fi:", WHITE, BACKGROUND_COLOR);
     drawString(13, 24, "Wi-Fi: ...", WHITE, BACKGROUND_COLOR);
     WiFi.mode(WIFI_STA);
     WiFi.begin(ssid, password);
@@ -4884,9 +4940,6 @@ void loop()
     break;
   case 8:
     Wififunc();
-    break;
-  case 9:
-    bluetoothfunc();
     break;
   case 10:
     nrf24l01func();
