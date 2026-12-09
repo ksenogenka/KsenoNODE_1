@@ -2997,398 +2997,236 @@ void Wififunc()
   }
 void nrf24l01func()
 {
-  if (diag_flag3 == 0)
-  {
-    bool found = false;
-    if (radio.begin(&nrf24l01_spi))
-    {
-      found = true;
+  static bool radioReady = false;
+  static uint8_t screenMode = 0; // 0=menu, 1=receive, 2=scan result, 3=channel setup
+  static uint8_t currentChannel = 76;
+  static String lastMessage = "";
+  static uint32_t receivedCount = 0;
+  static bool screenDrawn = false;
+  static const uint8_t pipeAddress[6] = "KSENO";
+
+  auto initRadio = [&]() -> bool {
+    if (radioReady) return true;
+    nrf24l01_spi.begin(14, 12, 13, nrf24l01NCS);
+    if (!radio.begin(&nrf24l01_spi)) return false;
+    radio.setPALevel(RF24_PA_LOW);
+    radio.setDataRate(RF24_1MBPS);
+    radio.setChannel(currentChannel);
+    radio.openWritingPipe(pipeAddress);
+    radio.openReadingPipe(1, pipeAddress);
+    radio.setPayloadSize(32);
+    radioReady = true;
+    return true;
+  };
+
+  if (!initRadio()) {
+    Dialog_message("Error", "NRF24L01 not found. Check wiring and power.", 0);
+    exitFunc();
+    ZeroFlags();
+    return;
+  }
+
+  if (screenMode == 0) {
+    if (listnow < 0) listnow = 0;
+    if (listnow > 4) listnow = 4;
+    exitflag = (listnow == 4);
+
+    if (!flag15) {
+      tft.fillScreen(TFT_PINK);
+      drawBoards();
+      lengthOfString[0] = 19;
+      lengthOfString[1] = 17;
+      lengthOfString[2] = 17;
+      lengthOfString[3] = 12;
+      drawSelector();
+      drawString(135, 13, "nrfFunc", BLACK, BACKGROUND_COLOR);
+      drawString(13, 13, "Scan channel activity", BLACK, BACKGROUND_COLOR);
+      drawString(13, 24, "Send message (31 chars)", BLACK, BACKGROUND_COLOR);
+      drawString(13, 35, "Receive messages", BLACK, BACKGROUND_COLOR);
+      drawString(13, 46, "Set channel: " + String(currentChannel), BLACK, BACKGROUND_COLOR);
+      drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
+      flag15 = 1;
     }
-    else
-    {
-      for (int i = 0; i < 5; i++)
-      {
-        nrf24l01_spi.begin(14, 12, 13, 15);
-        if (radio.begin(&nrf24l01_spi))
-        {
-          found = true;
-          break;
+
+    if (listBefore != listnow) {
+      listBefore = listnow;
+      flag15 = 0;
+    }
+
+    if (pressnow == 3 && flagpress == 0 && millis() - lastpresstimer1 > 250) {
+      flagpress = 1;
+      lastpresstimer1 = millis();
+
+      if (listnow == 4) {
+        radio.stopListening();
+        exitFunc();
+        ZeroFlags();
+        return;
+      }
+
+      if (listnow == 0) {
+        tft.fillScreen(TFT_BLACK);
+        drawBoards();
+        drawString(13, 13, "2.4 GHz activity", WHITE, BLACK);
+        drawString(13, 24, "Scanning channels 0-125", WHITE, BLACK);
+        tft.drawFastHLine(10, 102, 126, TFT_DARKGREY);
+        radio.stopListening();
+        for (uint8_t channel = 0; channel <= 125; channel++) {
+          radio.setChannel(channel);
+          radio.startListening();
+          delayMicroseconds(140);
+          bool active = radio.testRPD();
+          radio.stopListening();
+          int x = 10 + channel;
+          tft.drawFastVLine(x, active ? 67 : 98, active ? 35 : 4, active ? TFT_GREEN : TFT_DARKGREY);
+          if ((channel & 15) == 0) esp_task_wdt_reset();
         }
+        radio.setChannel(currentChannel);
+        drawString(13, 110, "Center: back", WHITE, BLACK);
+        screenMode = 2;
+        screenDrawn = true;
+        return;
+      }
+
+      if (listnow == 1) {
+        keyboardActive = 1;
+        flag33 = false;
+        String message = keyboard("NRF24 message");
+        if (message.length() == 0) {
+          Dialog_message("NRF24", "Message is empty", 0);
+        } else if (message.length() > 31) {
+          Dialog_message("NRF24", "Maximum message length is 31 chars", 0);
+        } else {
+          char payload[32] = {0};
+          message.toCharArray(payload, sizeof(payload));
+          radio.stopListening();
+          bool sent = radio.write(payload, sizeof(payload));
+          radio.startListening();
+          Dialog_message(sent ? "NRF24 sent" : "NRF24 error",
+                         sent ? "Message delivered" : "No acknowledgement from receiver", 0);
+        }
+        ZeroFlags();
+        flag15 = 0;
+        return;
+      }
+
+      if (listnow == 2) {
+        receivedCount = 0;
+        lastMessage = "";
+        radio.setChannel(currentChannel);
+        radio.startListening();
+        screenMode = 1;
+        screenDrawn = false;
+        ZeroFlags();
+        return;
+      }
+
+      if (listnow == 3) {
+        screenMode = 3;
+        screenDrawn = false;
+        ZeroFlags();
+        return;
       }
     }
-    if (!found)
-    {
-      Dialog_message("Error", "NRF24L01 not found", 0);
+
+    if (exitflag && pressnow == 3 && flagpress == 0) {
+      radio.stopListening();
       exitFunc();
+      ZeroFlags();
+    }
+    return;
+  }
+
+  if (screenMode == 2) {
+    if (pressnow != 0 && flagpress == 0 && millis() - lastpresstimer1 > 180) {
+      flagpress = 1;
+      lastpresstimer1 = millis();
+      screenMode = 0;
+      flag15 = 0;
+      listnow = 0;
       return;
     }
-    Dialog_message("Notification", "NRF24L01 found", 0);
-    diag_flag3 = 1;
+    return;
   }
 
-  if (listnow < 0)
-    listnow = 0;
-  if (listnow > 4)
-    listnow = 4;
-  if (listnow == 4)
-    exitflag = 1;
-  else
-    exitflag = 0;
-  if (flag23 == 0)
-    tft.fillScreen(TFT_PINK);
-  flag23 = 1;
-  if (flag15 == 0)
-  {
-    lengthOfString[0] = 19;
-    lengthOfString[1] = 12;
-    lengthOfString[2] = 22;
-    lengthOfString[3] = 9;
-    drawBoards();
-    drawSelector();
-    drawString(135, 13, "nrfFunc", BLACK, BACKGROUND_COLOR);
-    drawString(13, 13, "listening to the BC", BLACK, BACKGROUND_COLOR);
-    drawString(13, 24, "Broadcasting", BLACK, BACKGROUND_COLOR);
-    drawString(13, 35, "Rec. the BC on SD-card", BLACK, BACKGROUND_COLOR);
-    drawString(13, 46, "KILLRADIO", BLACK, BACKGROUND_COLOR);
-    drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
-    flag15 = 1;
-  }
-  if (listBefore != listnow)
-  {
-    listBefore = listnow;
-    flag15 = 0;
-  }
-  if (millis() - lastpresstimer1 > 1000)
-  {
-    lastpresstimer1 = millis();
-    if (pressnow == 3 && flagpress == 0)
-    {
-      if (listnow == 3 && radio.begin(&nrf24l01_spi))
-      {
-        clearArrLen();
-        listnow = 0;
-        selectorfunc = 16;
-      }
+  if (screenMode == 3) {
+    if (!screenDrawn) {
+      tft.fillScreen(TFT_PINK);
+      drawBoards();
+      drawString(13, 13, "NRF24 channel", BLACK, BACKGROUND_COLOR);
+      drawString(13, 35, "Use left/right", BLACK, BACKGROUND_COLOR);
+      drawString(13, 112, "Center: save", BLACK, BACKGROUND_COLOR);
+      drawString(65, 68, String(currentChannel), BLACK, BACKGROUND_COLOR);
+      screenDrawn = true;
     }
-  }
-  if (exitflag == 1 && pressnow == 3)
-  {
-    clearArrLen();
-    ZeroFlags();
-    listnow = 0;
-    exitFunc();
-  }
-}
-void KILLRADIO()
-{
-  if (listnow < 0)
-    listnow = 0;
-  if (listnow > 3)
-    listnow = 3;
-  if (listnow == 3)
-    exitflag = 1;
-  else
-  {
-    exitflag = 0;
-  }
-  radio.begin(&nrf24l01_spi);
-  radio.powerDown();
-  radio.powerUp();
-  radio.setPALevel(RF24_PA_MAX);
-  lengthOfString[0] = 21;
-  lengthOfString[1] = 12;
-  lengthOfString[2] = 6;
-  if (flag21 == 0)
-  {
-    tft.fillScreen(TFT_RED);
-    drawBoards();
-    drawSelector();
-    drawString(100, 13, "Killing radio", BLACK, BACKGROUND_COLOR);
-    drawString(13, 13, "Set speed of spamming", BLACK, BACKGROUND_COLOR);
-    drawString(13, 24, "Set channels", BLACK, BACKGROUND_COLOR);
-    drawString(13, 35, "Attack", BLACK, BACKGROUND_COLOR);
-    drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
-    flag21 = 1;
-  }
-  if (listBefore != listnow)
-  {
-    listBefore = listnow;
-    flag21 = 0;
-  }
-  if (millis() - lastpresstimer1 > 1000)
-  {
-    if (pressnow == 3 && flagpress == 0)
-    {
-      flagpress = 1;
-      lastpress = millis();
-      if (listnow == 0)
-      {
-        listnow = 0;
-        clearArrLen();
-        selectorfunc = 17;
-      }
-      if (listnow == 1)
-      {
-        listnow = 0;
-        clearArrLen();
-        selectorfunc = 18;
-      }
-      if (listnow == 2)
-      {
-        listnow = 0;
-        clearArrLen();
-        selectorfunc = 19;
-        radio.setAutoAck(false);
-        radio.setPALevel(RF24_PA_MAX);
-        if (radio.isChipConnected() == 0)
-        {
-          if (radio.begin(&nrf24l01_spi) == 0)
-          {
-            Dialog_message("Error", "NRF24L01 not found", 0);
-            selectorfunc = 0;
-            return;
-          }
-        }
-        Dialog_message("Notification", "This tool is capable of interfering with the operation of WI-FI, BL, and NRF networks. Use it wisely.", 0);
-      }
-    }
-  }
-  if (exitflag == 1 && pressnow == 3 && flagpress == 0)
-  {
-    exitFunc();
-  }
-}
-void setChannelsToAttack()
-{
-  if (listnow < 0)
-    listnow = 0;
-  if (listnow > 1)
-    listnow = 1;
-  if (listnow == 1)
-    exitflag = 1;
-  else
-    exitflag = 0;
-  lengthOfString[0] = 13;
-  if (flag24 == 0)
-  {
-    tft.fillScreen(TFT_OLIVE);
-    flag24 = 1;
-  }
-  if (flag25 == 0)
-  {
-    drawBoards();
-    tft.fillRect(70, 24, 70, 20, TFT_OLIVE);
-    drawSelector();
-    drawString(90, 13, "SetChannels", BLACK, BACKGROUND_COLOR);
-    drawString(13, 13, "Sel. chan.:", BLACK, BACKGROUND_COLOR);
-    tft.fillRect(13, 24, 100, 20, TFT_OLIVE);
-    drawString(13, 24, channels[selectedchannels], BLACK);
-    drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
-    flag25 = 1;
-  }
-  if (listBefore != listnow)
-  {
-    listBefore = listnow;
-    flag25 = 0;
-  }
-  if (millis() - lastpresstimer1 > 1000)
-  {
-    lastpresstimer1 = millis();
-    if (pressnow == 2 && flagpress == 0 && selectedchannels > 0)
-    {
-      selectedchannels--;
-      flag25 = 0;
-    }
-    else if (pressnow == 4 && flagpress == 0 && selectedchannels < 3)
-    {
-      selectedchannels++;
-      flag25 = 0;
-    }
-  }
-  if (exitflag == 1 && pressnow == 3 && flagpress == 0)
-  {
-    ZeroFlags();
-    clearArrLen();
-    selectorfunc = 16;
-  }
-}
-String generateRandomString(int length)
-{
-  String chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  String result = "";
-  for (int i = 0; i < length; i++)
-  {
-    result += chars[random(chars.length())];
-  }
-  return result;
-}
-void setSpeedofSpamming()
-{
-  if (listnow < 0)
-    listnow = 0;
-  if (listnow > 1)
-    listnow = 1;
-  if (listnow == 1)
-    exitflag = 1;
-  else
-    exitflag = 0;
-  lengthOfString[0] = 10;
-  if (flag22 == 0)
-  {
-    tft.fillScreen(TFT_DARKCYAN);
-    drawBoards();
-    drawSelector();
-    drawString(90, 13, "setSpeed", BLACK, BACKGROUND_COLOR);
-    drawString(13, 13, "Sel. speed:", BLACK, BACKGROUND_COLOR);
-    tft.fillRect(13, 24, 100, 20, TFT_DARKCYAN);
-    drawString(13, 24, nrfSpeedsStr[nrfselectedspeed], BLACK);
-    drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
-    flag22 = 1;
-  }
-  if (listBefore != listnow)
-  {
-    listBefore = listnow;
-    flag22 = 0;
-  }
-  if (millis() - lastpresstimer1 > 1000)
-  {
-    lastpresstimer1 = millis();
-    if (pressnow == 4 && flagpress == 0 && nrfselectedspeed < 2)
-    {
-      nrfselectedspeed++;
-      radio.setDataRate(nrfSpeeds[nrfselectedspeed]);
-      flag22 = 0;
-    }
-    else if (pressnow == 2 && flagpress == 0 && nrfselectedspeed > 0)
-    {
-      nrfselectedspeed--;
-      radio.setDataRate(nrfSpeeds[nrfselectedspeed]);
-      flag22 = 0;
-    }
-  }
-  if (exitflag == 1 && pressnow == 3 && flagpress == 0)
-  {
-    selectorfunc = 16;
-    ZeroFlags();
-    listnow = 0;
-    clearArrLen();
-  }
-}
-String textAnimation(String text, int len)
-{
-  String result = "";
-  uint8_t currentUpperCharIndex = textanimcount;
-  for (int i = 0; i < len; i++)
-  {
-    if (i == currentUpperCharIndex)
-    {
-      result += (char)toupper(text[i]);
-    }
-    else
-    {
-      result += (char)text[i];
-    }
-  }
-  return result;
-}
-void attackNRF()
-{
-  static uint32_t attacktimer;
-  static uint8_t chSEL = 0;
-
-  if (listnow < 6)
-    listnow = 6;
-  if (listnow > 7)
-    listnow = 7;
-  if (listnow == 7)
-    exitflag = 1;
-  else
-    exitflag = 0;
-
-  if (flag26 == 0)
-  {
-    lengthOfString[6] = 12;
-    tft.fillScreen(TFT_DARKGREY);
-    drawBoards();
-    drawSelector();
-    drawString(13, 13, "Spamming NRF24L01", BLACK, BACKGROUND_COLOR);
-    drawString(13, 24, "Channel: ", BLACK, BACKGROUND_COLOR);
-    drawString(13, 35, "Data rate: " + String(nrfSpeedsStr[nrfselectedspeed]), BLACK, BACKGROUND_COLOR);
-    drawString(13, 79, "Pause/attack", BLACK, BACKGROUND_COLOR);
-    drawString(13, 112, "Exit", BLACK, BACKGROUND_COLOR);
-
-    if (selectedchannels == 0)
-      chSEL = 1;
-    else if (selectedchannels == 1)
-      chSEL = 2;
-    else if (selectedchannels == 2)
-      chSEL = 3;
-    else if (selectedchannels == 3)
-      chSEL = 10;
-
-    flag26 = 1;
-  }
-
-  if (millis() - attacktimer >= 2)
-  {
-    attacktimer = millis();
-
-    if (millis() - textdelay > 200)
-    {
-      textdelay = millis();
-      tft.setTextSize(2);
-      drawString(35, 46, textAnimation("attack", 6), BLACK, BACKGROUND_COLOR);
-      tft.setTextSize(1);
-      if (textanimcount == 7)
-        textanimcount = 0;
-      else
-        textanimcount++;
-    }
-
-    if (attackSTOP == 0)
-    {
-      for (int i = 0; i < 125; i += chSEL)
-      {
-        drawString(55, 24, String(i), BLACK, BACKGROUND_COLOR);
-        garbageStringForAttack = generateRandomString(32);
-        radio.setChannel(i);
-        radio.writeFast(garbageStringForAttack.c_str(), 32);
-      }
-    }
-
-    if (listBefore != listnow)
-    {
-      listBefore = listnow;
-      flag26 = 0;
-    }
-
-    if (millis() - lastpresstimer1 > 1000)
-    {
-      lastpresstimer1 = millis();
-      if (pressnow == 3 && flagpress == 0 && listnow == 6)
-      {
+    if (millis() - lastpresstimer1 > 180 && flagpress == 0) {
+      if (pressnow == 2 && currentChannel > 0) {
+        currentChannel--;
         flagpress = 1;
-        attackSTOP = !attackSTOP;
-        if (attackSTOP == 1)
-        {
-          tft.fillCircle(140, 60, 5, TFT_RED);
-        }
-        else
-        {
-          tft.fillCircle(140, 60, 5, TFT_DARKGREY);
-        }
+        lastpresstimer1 = millis();
+        tft.fillRect(60, 65, 45, 18, TFT_PINK);
+        drawString(65, 68, String(currentChannel), BLACK, BACKGROUND_COLOR);
+      } else if (pressnow == 4 && currentChannel < 125) {
+        currentChannel++;
+        flagpress = 1;
+        lastpresstimer1 = millis();
+        tft.fillRect(60, 65, 45, 18, TFT_PINK);
+        drawString(65, 68, String(currentChannel), BLACK, BACKGROUND_COLOR);
+      } else if (pressnow == 3) {
+        radio.setChannel(currentChannel);
+        radio.startListening();
+        screenMode = 0;
+        screenDrawn = false;
+        flag15 = 0;
+        ZeroFlags();
+      } else if (pressnow == 1) {
+        screenMode = 0;
+        screenDrawn = false;
+        flag15 = 0;
+        ZeroFlags();
       }
     }
+    return;
   }
-  if (exitflag == 1 && pressnow == 3 && flagpress == 0)
-  {
-    flagpress = 1;
-    attackSTOP = 0;
-    listnow = 0;
-    clearArrLen();
-    exitFunc();
+
+  if (screenMode == 1) {
+    if (!screenDrawn) {
+      tft.fillScreen(TFT_PINK);
+      drawBoards();
+      drawString(135, 13, "NRF24 RX", BLACK, BACKGROUND_COLOR);
+      drawString(13, 24, "Channel: " + String(currentChannel), BLACK, BACKGROUND_COLOR);
+      drawString(13, 35, "Waiting for messages...", BLACK, BACKGROUND_COLOR);
+      drawString(13, 112, "Left: back", BLACK, BACKGROUND_COLOR);
+      screenDrawn = true;
+    }
+
+    if (radio.available()) {
+      char payload[32] = {0};
+      radio.read(payload, sizeof(payload));
+      lastMessage = String(payload);
+      receivedCount++;
+      tft.fillRect(8, 24, 144, 78, TFT_PINK);
+      drawString(13, 24, "Channel: " + String(currentChannel), BLACK, BACKGROUND_COLOR);
+      drawString(13, 35, "Received: " + String(receivedCount), BLACK, BACKGROUND_COLOR);
+      drawString(13, 46, "Message:", BLACK, BACKGROUND_COLOR);
+      drawString(13, 57, lastMessage.substring(0, 21), BLACK, BACKGROUND_COLOR);
+      if (lastMessage.length() > 21) drawString(13, 68, lastMessage.substring(21, 31), BLACK, BACKGROUND_COLOR);
+    }
+
+    if (pressnow == 2 && flagpress == 0 && millis() - lastpresstimer1 > 180) {
+      flagpress = 1;
+      lastpresstimer1 = millis();
+      radio.stopListening();
+      screenMode = 0;
+      screenDrawn = false;
+      flag15 = 0;
+      listnow = 0;
+      ZeroFlags();
+    }
   }
 }
+
+
 void Settings()
 {
   if (listnow < 0)
@@ -5099,18 +4937,6 @@ void loop()
     break;
   case 15:
     setBatterySettings();
-    break;
-  case 16:
-    KILLRADIO();
-    break;
-  case 17:
-    setSpeedofSpamming();
-    break;
-  case 18:
-    setChannelsToAttack();
-    break;
-  case 19:
-    attackNRF();
     break;
   case 20:
     changeUI();
