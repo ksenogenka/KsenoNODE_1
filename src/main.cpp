@@ -1591,9 +1591,10 @@ void applyWiFiMode() {
   delay(100);
   if (wifimode == 1) {
     WiFi.mode(WIFI_AP);
-    if (ssid.length() > 0) {
-      const char *apPassword = (password.length() >= 8) ? password.c_str() : nullptr;
-      WiFi.softAP(ssid.c_str(), apPassword);
+    if (ssid.length() > 0 && password.length() >= 8) {
+      WiFi.softAP(ssid.c_str(), password.c_str());
+    } else {
+      Serial.println("Access Point not started: SSID and an 8+ character password are required.");
     }
   } else {
     WiFi.mode(WIFI_STA);
@@ -1712,7 +1713,7 @@ void WIFIsettings() {
       keyboardActive = 1;
       password = keyboard((wifimode == 1) ? "enter AP pass" : "enter Wi-Fi pass");
       WIFICRED = ssid + "|" + password + "|";
-      if (ssid.length() == 0 || WIFICRED.length() > 35 || (wifimode == 1 && password.length() > 0 && password.length() < 8)) {
+      if (ssid.length() == 0 || WIFICRED.length() > 35 || (wifimode == 1 && password.length() < 8)) {
         Dialog_message("Invalid credentials", "Name/pass too long or invalid AP password", 0);
       } else {
         eepromseve();
