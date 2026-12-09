@@ -4131,26 +4131,34 @@ void diagnostic_process(uint8_t preset)
     }
     SPI.endTransaction();
     drawString(13, 68, "SD-card speed: ...", WHITE, BACKGROUND_COLOR);
-    sd_spi.setDataMode(SPI_MODE0);
-    sd_spi.begin(18, 19, 23, 5);
-    if (SD.begin(SDcs, sd_spi) == 0)
-    {
+    // Keep the 20 MHz SD bus initialized by the preloader; do not remount at the default SPI speed.
+    if (SD.cardSize() == 0) {
       drawString(60, 68, "failed", WHITE, BACKGROUND_COLOR);
-      Serial.println("SD card initialization failed");
-    }
-    uint32_t start = millis();
-    File filetest = SD.open("test.txt", FILE_WRITE);
-    for (int i = 0; i < 1000000; i++)
-    {
-      filetest.println("Записываем строку размером 34 байт");
-      if (millis() - start >= 1000)
-      {
-        uint16_t totalbytes = i * 34;
-        uint16_t speed = totalbytes;
-        drawString(13, 68, "SD-card speed:  " + String(speed) + " bytes/s", WHITE, BACKGROUND_COLOR);
+      Serial.println("SD card is not available");
+    } else {
+      const char *quickTestPath = "/sd_quick_test.bin";
+      uint8_t quickTestBuffer[1024];
+      memset(quickTestBuffer, 0xA5, sizeof(quickTestBuffer));
+      if (SD.exists(quickTestPath)) SD.remove(quickTestPath);
+      File filetest = SD.open(quickTestPath, FILE_WRITE);
+      if (!filetest) {
+        drawString(60, 68, "failed", WHITE, BACKGROUND_COLOR);
+      } else {
+        uint32_t start = millis();
+        uint32_t totalBytes = 0;
+        while (millis() - start < 1000) {
+          size_t bytesWritten = filetest.write(quickTestBuffer, sizeof(quickTestBuffer));
+          totalBytes += bytesWritten;
+          if (bytesWritten != sizeof(quickTestBuffer)) break;
+          esp_task_wdt_reset();
+        }
+        filetest.flush();
+        uint32_t elapsed = millis() - start;
         filetest.close();
-        SD.remove("test.txt");
-        break;
+        if (elapsed == 0) elapsed = 1;
+        uint32_t speedKBs = (uint32_t)(((uint64_t)totalBytes * 1000ULL) / elapsed / 1024ULL);
+        drawString(13, 68, "SD-card speed: " + String(speedKBs) + " KB/s", WHITE, BACKGROUND_COLOR);
+        SD.remove(quickTestPath);
       }
     }
     /*drawString(13, 79, "RFID: ...", WHITE, BACKGROUND_COLOR);
