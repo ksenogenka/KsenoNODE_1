@@ -1330,6 +1330,10 @@ void eepromsetup()
 //новые данные для EEPROM: SSID и пароль WIFI. размер 36 байт: 18 байт на название сети и 18 на пароль
 void eepromseve()
 {
+  if (WIFICRED.length() > 35) {
+    Serial.println("Wi-Fi credentials exceed the fixed EEPROM area; not saved.");
+    return;
+  }
   EEPROM.write(0, DEUI);
   EEPROM.write(1, wifimode);
 
@@ -1675,6 +1679,12 @@ void WIFIsettings() {
       }
     }
     if (listnow == 1) {
+      if (wifimode == 1) {
+        Dialog_message("Access Point", "Credential import is available in Client mode only.", 0);
+        ZeroFlags();
+        WIFIsettings();
+        return;
+      }
       File wificredsfile = SD.open("/wificreds.txt", FILE_READ);
       String rawstr = "";
       while(wificredsfile.available()) {
@@ -1885,8 +1895,8 @@ void WIFIsettings() {
               ZeroFlags();
             } else {
               if (!flag9) {
-              drawString(10, 13, "SSID: " + WiFi.SSID(), tft.color24to16(0xFEFAE0));
-              drawString(10, 24, "BSSID: " + WiFi.BSSIDstr(), tft.color24to16(0xFEFAE0));
+              drawString(10, 13, "SSID: " + ((wifimode == 1) ? WiFi.softAPSSID() : WiFi.SSID()), tft.color24to16(0xFEFAE0));
+              drawString(10, 24, "BSSID: " + ((wifimode == 1) ? WiFi.softAPmacAddress() : WiFi.BSSIDstr()), tft.color24to16(0xFEFAE0));
               drawString(10, 35, "password: " + password, tft.color24to16(0xFEFAE0));
               drawString(10, 46, "my MAC: " + WiFi.macAddress(), tft.color24to16(0xFEFAE0));
               drawString(10, 57, "local IP: " + ((wifimode == 1) ? WiFi.softAPIP().toString() : WiFi.localIP().toString()), tft.color24to16(0xFEFAE0));
