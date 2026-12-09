@@ -3205,6 +3205,7 @@ void nrf24l01func()
     if (radio.available()) {
       char payload[32] = {0};
       radio.read(payload, sizeof(payload));
+      payload[sizeof(payload) - 1] = '\0';
       lastMessage = String(payload);
       receivedCount++;
       tft.fillRect(8, 24, 144, 78, TFT_PINK);
